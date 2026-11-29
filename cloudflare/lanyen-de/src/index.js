@@ -18,10 +18,13 @@ const MOVED = {
   "/scan": "scan",
   "/auto": "auto",
   "/scan2folder": "scan2folder",
+  // WinForms post-reinstall picker. /pc stays on FLGPQT (text menu).
+  "/pcui": "pcui",
   "/drivers/ricoh-user-code-prompt.ps1": "drivers/ricoh-user-code-prompt.ps1",
 };
 
 // Same bytes already in FLGPQT. Do not copy them into DW_tools.
+// /pc is the existing text-menu bootstrap (drivers/pc.ps1 -> pc-main.ps1).
 const FLGPQT_ALIAS = {
   "/pc": "drivers/pc.ps1",
   "/fuji": "drivers/cloud-fuji.ps1",

@@ -30,6 +30,8 @@ function checkDecisions() {
   assert(decide("/ricoh", browserUa).file === "ricoh", "ricoh is a script for every UA");
   assert(decide("/scan/", psUa).file === "scan", "trailing slash");
   assert(decide("/pc", psUa).base === "flgpqt" && decide("/pc", psUa).file === "drivers/pc.ps1", "pc stays on FLGPQT");
+  assert(decide("/pcui", psUa).base === "dw" && decide("/pcui", psUa).file === "pcui", "pcui is the WinForms route");
+  assert(decide("/pcui", browserUa).base === "dw" && decide("/pcui", browserUa).file === "pcui", "pcui is a script for every UA");
   assert(decide("/fuji", browserUa).file === "drivers/cloud-fuji.ps1", "fuji alias");
   assert(decide("/map.html", browserUa).action === "origin", "site pages stay on the origin");
   assert(
@@ -367,6 +369,7 @@ async function main() {
     ]);
     const ricoh = await curl(["-A", browserUa, `http://127.0.0.1:${routerPort}/ricoh`]);
     const pc = await curl(["-A", psUa, `http://127.0.0.1:${routerPort}/pc`]);
+    const pcui = await curl(["-A", psUa, `http://127.0.0.1:${routerPort}/pcui`]);
 
     const browserBody = await import("node:fs").then((fs) => fs.readFileSync("/tmp/lanyen-browser.body"));
     const psBody = await import("node:fs").then((fs) => fs.readFileSync("/tmp/lanyen-ps.body"));
@@ -381,6 +384,12 @@ async function main() {
     assert(ricoh.includes("github.io/DW_tools/lanyen/drivers/ricoh-user-code-prompt.ps1"), "ricoh prompt moved");
     assert(!ricoh.includes("lanyen.de/"), "ricoh has no lanyen.de download");
     assert(pc.includes("pc-main.ps1"), "pc alias reaches FLGPQT");
+    assert(pc.includes("github.io/FLGPQT/drivers/pc-main.ps1"), "pc still loads the FLGPQT text menu");
+    const pcuiText = pcui.toString("utf8");
+    assert(pcuiText.includes("https://lanyen007.github.io/DW_tools/lanyen/pcui-main.ps1"), "pcui loads DW_tools WinForms script");
+    assert(pcuiText.includes("[Text.Encoding]::UTF8.GetString"), "pcui keeps UTF-8 decode");
+    assert(pcuiText.includes("@args"), "pcui forwards CLI args");
+    assert(!pcuiText.includes("FLGPQT"), "pcui does not load FLGPQT");
     const map = await curl(["-A", browserUa, `http://127.0.0.1:${routerPort}/map.html`]);
     assert(map.includes("<p>browser</p>"), "map.html still passes through to the origin");
 

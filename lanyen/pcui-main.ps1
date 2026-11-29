@@ -1,5 +1,5 @@
 ﻿# lanyen.de 重灌後常用軟體
-# 用法：irm lanyen.de/pc | iex
+# 用法：irm lanyen.de/pcui | iex
 # 透過 Windows winget 安裝勾選的軟體。
 # LINE、新酷音、AweSun、RustDesk、KMPlayer 64X、Global PotPlayer 使用官方安裝檔。
 
@@ -611,7 +611,7 @@ function Wait-BackToMenu {
 Invoke-FlgCounterHit 'dl-pc'
 
 if (Test-FlgOffline) {
-    Write-ErrMsg (Get-FlgT '離線模式無法下載這些軟體。請連上網路後再執行 irm lanyen.de/pc | iex' 'Offline mode cannot download these apps. Connect to the internet, then run irm lanyen.de/pc | iex')
+    Write-ErrMsg (Get-FlgT '離線模式無法下載這些軟體。請連上網路後再執行 irm lanyen.de/pcui | iex' 'Offline mode cannot download these apps. Connect to the internet, then run irm lanyen.de/pcui | iex')
     return
 }
 

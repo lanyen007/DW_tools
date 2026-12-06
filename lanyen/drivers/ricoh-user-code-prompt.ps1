@@ -26,7 +26,7 @@ function Invoke-RicohUserCodePrompt {
     if ([string]::IsNullOrWhiteSpace($code)) { return }
     Write-Host ''
     Write-Host '請把使用者代碼貼上或輸入到：' -ForegroundColor Yellow
-    Write-Host '  列印喜好設定 → 工作設定 → 使用者代碼' -ForegroundColor Yellow
+    Write-Host '  細節設定 → 工作設定 → 使用者代碼自行輸入' -ForegroundColor Yellow
     Write-Host ('使用者代碼：' + $code) -ForegroundColor Green
     if (-not (Test-RicohWindowsHost)) { return }
     Write-Host ('正在開啟「' + $PrinterName + '」的列印喜好設定…') -ForegroundColor Cyan
@@ -37,7 +37,7 @@ function Invoke-RicohUserCodePrompt {
         $msg = '無法開啟列印喜好設定：' + $_.Exception.Message
         if (Get-Command Write-WarnMsg -ErrorAction SilentlyContinue) { Write-WarnMsg $msg }
         else { Write-Host $msg -ForegroundColor Yellow }
-        Write-Host '請自行開啟這台印表機的列印喜好設定，到「工作設定」貼上使用者代碼。' -ForegroundColor Yellow
+        Write-Host '請自行開啟這台印表機的列印喜好設定，到「細節設定 → 工作設定 → 使用者代碼自行輸入」貼上使用者代碼。' -ForegroundColor Yellow
     }
 }
 

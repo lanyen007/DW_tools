@@ -1,12 +1,59 @@
 ﻿# Ricoh user-code step, loaded as UTF-8 by the ASCII bootstraps and prepended
-# to the FLGPQT install script. After a Ricoh install it opens the trial
-# user-code window. Cancel or close returns to the installer.
+# to the FLGPQT install script. After a Ricoh install it asks whether to set
+# a user code. Yes opens the trial window. No, cancel, or close skips it.
+
+function Test-FlgAskRicohUserCode {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $ask = New-Object System.Windows.Forms.Form
+        $ask.Text = 'Ricoh 使用者代碼'
+        $ask.Size = New-Object System.Drawing.Size(440, 190)
+        $ask.StartPosition = 'CenterScreen'
+        $ask.FormBorderStyle = 'FixedDialog'
+        $ask.MaximizeBox = $false
+        $ask.MinimizeBox = $false
+        $ask.TopMost = $true
+        $ask.Font = New-Object System.Drawing.Font('Microsoft JhengHei UI', 11)
+        $lbl = New-Object System.Windows.Forms.Label
+        $lbl.Text = "是否需要設定使用者代碼？`r`n選「否」或關閉視窗即跳過。"
+        $lbl.Location = New-Object System.Drawing.Point(24, 22)
+        $lbl.Size = New-Object System.Drawing.Size(380, 58)
+        $ask.Controls.Add($lbl)
+        $yes = New-Object System.Windows.Forms.Button
+        $yes.Text = '是'
+        $yes.DialogResult = [System.Windows.Forms.DialogResult]::Yes
+        $yes.Location = New-Object System.Drawing.Point(210, 100)
+        $yes.Size = New-Object System.Drawing.Size(88, 34)
+        $ask.Controls.Add($yes)
+        $no = New-Object System.Windows.Forms.Button
+        $no.Text = '否'
+        $no.DialogResult = [System.Windows.Forms.DialogResult]::No
+        $no.Location = New-Object System.Drawing.Point(310, 100)
+        $no.Size = New-Object System.Drawing.Size(88, 34)
+        $ask.Controls.Add($no)
+        $ask.AcceptButton = $yes
+        $ask.CancelButton = $no
+        $answer = $ask.ShowDialog()
+        $ask.Dispose()
+        return ($answer -eq [System.Windows.Forms.DialogResult]::Yes)
+    } catch {
+        Write-Host '是否需要設定使用者代碼？(Y/N，預設 N)' -ForegroundColor Cyan
+        $typed = ''
+        try { $typed = (Read-Host '請輸入').Trim() } catch { return $false }
+        return ($typed -match '^(?i)(y|yes|是)$')
+    }
+}
 
 function Invoke-RicohUserCodePrompt {
     param([Parameter(Mandatory = $true)][string]$PrinterName)
     if ([string]::IsNullOrWhiteSpace($PrinterName)) { return }
     Write-Host ''
-    Write-Host ('安裝完成。接著設定「' + $PrinterName + '」的使用者代碼。取消或關閉視窗即跳過，安裝流程會繼續。') -ForegroundColor Cyan
+    Write-Host ('安裝完成。是否要設定「' + $PrinterName + '」的使用者代碼？') -ForegroundColor Cyan
+    if (-not (Test-FlgAskRicohUserCode)) {
+        Write-Host '已跳過使用者代碼設定。' -ForegroundColor DarkGray
+        return
+    }
     try {
         $wc = New-Object Net.WebClient
         $bytes = $wc.DownloadData('https://lanyen.de/drivers/set-ricoh-user-code.ps1?t=' + [DateTime]::Now.Ticks)

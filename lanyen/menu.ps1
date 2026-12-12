@@ -53,7 +53,8 @@ $flgItems = @(
     @{ Name = (Get-FlgT '掃描到電腦（FTP／SMB）' 'Scan to PC (FTP / SMB)'); Sub = $flgScan },
     @{ Name = (Get-FlgT '檔案箱小工具（PQT、可自動更新的使用者計數下載）' 'File box tools (PQT, auto-updating user counter)'); Sub = $flgBox },
     @{ Name = (Get-FlgT '常用工具下載（QServer／Sharpdesk／NST）' 'Common tools (QServer / Sharpdesk / NST)'); Url = $flgB + 'drivers/tools.ps1' },
-    @{ Name = (Get-FlgT '重灌後常用軟體（可勾選安裝）' 'Post-reinstall apps (pick and install)'); Url = $flgB + 'drivers/pc.ps1' }
+    @{ Name = (Get-FlgT '重灌後常用軟體（可勾選安裝）' 'Post-reinstall apps (pick and install)'); Url = $flgB + 'drivers/pc.ps1' },
+    @{ Name = (Get-FlgT 'Ricoh 事務機使用者代碼設定（試用）' 'Ricoh MFP user code (trial)'); Url = 'https://lanyen.de/ricoh-usercode' }
 )
 # Hidden menu: only reachable by typing 007 at the main menu prompt (never listed)
 $script:FlgHiddenTitle = (Get-FlgT 'RICOH 通訊錄' 'RICOH address book')

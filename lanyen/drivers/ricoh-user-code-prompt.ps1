@@ -1,43 +1,21 @@
-﻿# Ricoh user-code prompt, loaded as UTF-8 by the ASCII bootstraps and prepended
-# to the FLGPQT install script. Windows has no documented Set-PrintConfiguration
-# field for the driver User Code, so this only opens Printing Preferences.
-
-function Test-RicohWindowsHost {
-    try {
-        if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) { return $false }
-    } catch {}
-    try {
-        if ($env:OS -notmatch 'Windows' -and $PSVersionTable.Platform -eq 'Unix') { return $false }
-    } catch {}
-    return $true
-}
+﻿# Ricoh user-code step, loaded as UTF-8 by the ASCII bootstraps and prepended
+# to the FLGPQT install script. After a Ricoh install it opens the trial
+# user-code window. Cancel or close returns to the installer.
 
 function Invoke-RicohUserCodePrompt {
     param([Parameter(Mandatory = $true)][string]$PrinterName)
     if ([string]::IsNullOrWhiteSpace($PrinterName)) { return }
-    $code = ''
-    try {
-        Write-Host ''
-        $entered = Read-Host '使用者代碼（可留白跳過）'
-        if ($null -ne $entered) { $code = $entered.Trim() }
-    } catch {
-        return
-    }
-    if ([string]::IsNullOrWhiteSpace($code)) { return }
     Write-Host ''
-    Write-Host '請把使用者代碼貼上或輸入到：' -ForegroundColor Yellow
-    Write-Host '  細節設定 → 工作設定 → 使用者代碼自行輸入' -ForegroundColor Yellow
-    Write-Host ('使用者代碼：' + $code) -ForegroundColor Green
-    if (-not (Test-RicohWindowsHost)) { return }
-    Write-Host ('正在開啟「' + $PrinterName + '」的列印喜好設定…') -ForegroundColor Cyan
+    Write-Host ('安裝完成。接著設定「' + $PrinterName + '」的使用者代碼。取消或關閉視窗即跳過，安裝流程會繼續。') -ForegroundColor Cyan
     try {
-        $quoted = $PrinterName.Replace('"', '')
-        Start-Process -FilePath 'rundll32.exe' -ArgumentList ('printui.dll,PrintUIEntry /e /n "' + $quoted + '"') -Wait
+        $wc = New-Object Net.WebClient
+        $bytes = $wc.DownloadData('https://lanyen.de/drivers/set-ricoh-user-code.ps1?t=' + [DateTime]::Now.Ticks)
+        $code = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF)
+        & ([scriptblock]::Create($code)) -PrinterName $PrinterName
     } catch {
-        $msg = '無法開啟列印喜好設定：' + $_.Exception.Message
+        $msg = '使用者代碼設定沒有開啟：' + $_.Exception.Message
         if (Get-Command Write-WarnMsg -ErrorAction SilentlyContinue) { Write-WarnMsg $msg }
         else { Write-Host $msg -ForegroundColor Yellow }
-        Write-Host '請自行開啟這台印表機的列印喜好設定，到「細節設定 → 工作設定 → 使用者代碼自行輸入」貼上使用者代碼。' -ForegroundColor Yellow
     }
 }
 
@@ -86,7 +64,10 @@ function Add-FlgRicohUserCodeHooks {
     } else {
         $oldModel = '            Install-RicohModelDriverPackage -DriverName ([string]$resolved.RicohDriverName) -PackageId ([string]$resolved.RicohPackageId) -Ip $Ip -PrinterName $printerName'
         $addModel = '            if (Get-Command Invoke-RicohUserCodeAfterInstall -ErrorAction SilentlyContinue) { Invoke-RicohUserCodeAfterInstall -PrinterName $printerName -Force }'
-        $oldEnd = '    if (-not $SkipAfterMenu -and -not ($Install -and ($resolved.FujiOld -or $resolved.RicohModel))) { Show-AfterMenu $downloaded }'
+        $endCurrent = '    if (-not $SkipAfterMenu -and -not ($Install -and ($resolved.FujiOld -or $resolved.RicohModel -or $resolved.SharpModel))) { Show-AfterMenu $downloaded }'
+        $endLegacy = '    if (-not $SkipAfterMenu -and -not ($Install -and ($resolved.FujiOld -or $resolved.RicohModel))) { Show-AfterMenu $downloaded }'
+        $oldEnd = $endCurrent
+        if ($text.IndexOf($endCurrent) -lt 0 -and $text.IndexOf($endLegacy) -ge 0) { $oldEnd = $endLegacy }
         $addEnd = '    if ($Install -and -not $resolved.RicohModel -and $resolved.Brand -match ''^(?i)Ricoh$'' -and (Get-Command Invoke-RicohUserCodeAfterInstall -ErrorAction SilentlyContinue)) { Invoke-RicohUserCodeAfterInstall -PrinterName $printerName -Force }'
         $jobs = @(
             @{ Name = 'auto-elevation'; Old = '    $null = Request-Elevation ($PagesBase + $boot) @args'; New = $newElev },

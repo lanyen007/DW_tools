@@ -4,5 +4,28 @@
   "order": {},
   "hidden": [],
   "overrides": {},
-  "custom": []
+  "custom": [
+    {
+      "id": "lanyen-launcher-cmd",
+      "category": "toolbox",
+      "name": "lanyen.de 啟動器（.cmd 批次檔，自動以系統管理員身分執行 irm lanyen.de | iex）",
+      "brand": "lanyen.de",
+      "version": "1.0.0",
+      "url": "https://github.com/lanyen007/DW_tools/raw/main/launchers/lanyen-launcher.cmd",
+      "note": "",
+      "filename": "lanyen-launcher.cmd",
+      "size": 1067
+    },
+    {
+      "id": "lanyen-launcher-exe",
+      "category": "toolbox",
+      "name": "lanyen.de 啟動器（.exe 執行檔，自動以系統管理員身分執行 irm lanyen.de | iex）",
+      "brand": "lanyen.de",
+      "version": "1.0.0",
+      "url": "https://github.com/lanyen007/DW_tools/raw/main/launchers/lanyen-launcher.exe",
+      "note": "",
+      "filename": "lanyen-launcher.exe",
+      "size": 19456
+    }
+  ]
 }

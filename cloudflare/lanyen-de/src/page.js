@@ -37,6 +37,10 @@ body>pre,pre{font-size:18px;background:#f5f5f5;padding:12px 14px;border-radius:6
 .dl-intro,.dl-models,.dl-card h3,.dl-meta{overflow-wrap:anywhere}
 .dl-btn{display:inline-flex;align-items:center;justify-content:center;margin-top:10px;min-height:44px;padding:8px 16px;border-radius:8px;background:#0f766e;color:#fff;text-decoration:none;font-weight:700}
 .dl-btn:hover{background:#115e59}
+.launcher-box{margin-top:18px}
+.launcher-box h3{margin:0 0 4px;color:#0f766e}
+.launcher-box p{margin:0 0 4px;line-height:1.6}
+.launcher-row{display:flex;flex-wrap:wrap;gap:0 10px}
 .dl-warn{background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:8px 12px;color:#92400e;margin:0 0 12px}
 </style>
 </head>
@@ -51,7 +55,15 @@ body>pre,pre{font-size:18px;background:#f5f5f5;padding:12px 14px;border-radius:6
   <a class="tab" href="apps.html" data-i18n="tab_apps">手機列印 App</a>
   <button type="button" class="tab" data-t="t-decl" data-i18n="tab_decl">使用聲明</button>
 </nav>
-<section id="t-home" class="pane on"><div class="cmd-row"><pre id="installCmd" title="irm lanyen.de | iex">irm lanyen.de | iex</pre><button type="button" class="copy-btn" id="copyCmdBtn" data-i18n="copy_btn">複製</button></div></section>
+<section id="t-home" class="pane on"><div class="cmd-row"><pre id="installCmd" title="irm lanyen.de | iex">irm lanyen.de | iex</pre><button type="button" class="copy-btn" id="copyCmdBtn" data-i18n="copy_btn">複製</button></div>
+<div class="launcher-box" id="launcherBox">
+  <h3 data-i18n="launcher_title">啟動器下載（點兩下即可啟動）</h3>
+  <p class="muted" data-i18n="launcher_note">不想手動輸入指令？下載啟動器後點兩下，會自動以系統管理員身分開啟 PowerShell 並執行上面的指令。</p>
+  <div class="launcher-row">
+    <a class="dl-btn" href="/lanyen-launcher.cmd" download="lanyen-launcher.cmd" data-i18n="launcher_cmd">下載 .cmd 批次檔（建議，不易被防毒擋）</a>
+    <a class="dl-btn" href="/lanyen-launcher.exe" download="lanyen-launcher.exe" data-i18n="launcher_exe">下載 .exe 執行檔（未簽章可能跳警告）</a>
+  </div>
+</div></section>
 <section id="t-dl" class="pane">
   <p class="dl-intro" data-i18n="dl_intro">以下是放在 GitHub 的驅動程式與工具，可以直接下載。清單由目錄自動產生。MediaFire 和原廠官網的連結不在這裡。</p>
   <input id="dlSearch" class="dl-search" type="search" data-i18n-placeholder="dl_search" placeholder="搜尋名稱、廠牌、版本或檔名" autocomplete="off">
@@ -76,6 +88,10 @@ body>pre,pre{font-size:18px;background:#f5f5f5;padding:12px 14px;border-radius:6
       title: 'lanyen.de 工具箱',
       lang_btn: 'English',
       copy_btn: '複製', copy_ok: '已複製！',
+      launcher_title: '啟動器下載（點兩下即可啟動）',
+      launcher_note: '不想手動輸入指令？下載啟動器後點兩下，會自動以系統管理員身分開啟 PowerShell 並執行上面的指令。',
+      launcher_cmd: '下載 .cmd 批次檔（建議，不易被防毒擋）',
+      launcher_exe: '下載 .exe 執行檔（未簽章可能跳警告）',
       tab_home: '安裝', tab_dl: '下載', tab_stats: '累計使用人次', tab_map: '選單地圖', tab_log: '更新表', tab_apps: '手機列印 App', tab_decl: '使用聲明',
       stats_loading: '載入中…',
       stats_total: '合計 {n} 人次',
@@ -126,6 +142,10 @@ body>pre,pre{font-size:18px;background:#f5f5f5;padding:12px 14px;border-radius:6
       title: 'lanyen.de Toolkit',
       lang_btn: '中文',
       copy_btn: 'Copy', copy_ok: 'Copied!',
+      launcher_title: 'Launcher download (double-click to start)',
+      launcher_note: 'Prefer not to type the command? Download a launcher and double-click it. It opens PowerShell as Administrator and runs the command above.',
+      launcher_cmd: 'Download .cmd batch file (recommended, rarely blocked by antivirus)',
+      launcher_exe: 'Download .exe program (unsigned, may show a warning)',
       tab_home: 'Install', tab_dl: 'Download', tab_stats: 'Usage count', tab_map: 'Menu map', tab_log: 'Updates', tab_apps: 'Mobile print apps', tab_decl: 'Disclaimer',
       stats_loading: 'Loading…',
       stats_total: 'Total {n} uses',

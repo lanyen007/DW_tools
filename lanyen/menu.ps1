@@ -25,6 +25,7 @@ function Get-FlgT([string]$Zh, [string]$En) {
 $flgB = 'https://lanyen007.github.io/FLGPQT/'
 $flgCloud = @(
     @{ Name = (Get-FlgT '雲端安裝 Ricoh 驅動（輸入 IP 自動建立）' 'Cloud install Ricoh driver (enter IP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/ricoh' },
+    @{ Name = (Get-FlgT '雲端安裝 Ricoh 傳真驅動（輸入 IP 自動建立）' 'Cloud install Ricoh fax driver (enter IP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/ricoh-fax' },
     @{ Name = (Get-FlgT '雲端安裝 FUJIFILM／全錄 驅動' 'Cloud install FUJIFILM / Xerox driver'); Url = $flgB + 'drivers/cloud-fuji.ps1' },
     @{ Name = (Get-FlgT '雲端安裝 Sharp 驅動' 'Cloud install Sharp driver'); Url = $flgB + 'drivers/cloud-sharp.ps1' },
     @{ Name = (Get-FlgT '雲端安裝 Canon 驅動' 'Cloud install Canon driver'); Url = $flgB + 'drivers/cloud-canon.ps1' },
@@ -48,6 +49,7 @@ $flgBox = @(
 )
 $flgItems = @(
     @{ Name = (Get-FlgT '自動驅動安裝（區網掃描／SNMP）' 'Auto driver install (LAN scan / SNMP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/scan' },
+    @{ Name = (Get-FlgT 'Ricoh 傳真驅動安裝（輸入 IP）' 'Ricoh fax driver install (enter IP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/ricoh-fax' },
     @{ Name = (Get-FlgT '雲端影印機安裝' 'Cloud copier install'); Sub = $flgCloud },
     @{ Name = (Get-FlgT '驅動程式下載' 'Driver download'); Sub = $flgDl },
     @{ Name = (Get-FlgT '掃描到電腦（FTP／SMB）' 'Scan to PC (FTP / SMB)'); Sub = $flgScan },

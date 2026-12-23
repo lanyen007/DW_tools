@@ -79,7 +79,6 @@ body>pre,pre{font-size:18px;background:#f5f5f5;padding:12px 14px;border-radius:6
 ・重灌後常用軟體（irm lanyen.de/pc）只安裝你勾選的項目，來源是 Windows 的 winget，或 LINE、新酷音、AweSun、RustDesk、KMPlayer、Global PotPlayer 的官方安裝檔。<br>
 ・不會讀取、蒐集或上傳任何個人資料、密碼、檔案或信用卡資訊。<br>
 ・唯一對外傳送的是匿名的「使用次數」統計（例如：安裝了一次 Ricoh），不含 IP 以外的任何識別資訊，也不含電腦內容。</p>
-<p class="muted" data-i18n="decl_https">若瀏覽器顯示「不安全」，是因為本站的 HTTPS 憑證仍在由 GitHub 核發中，並非網站有惡意程式。</p>
 </div></section>
 <script>
 (function(){
@@ -115,7 +114,6 @@ body>pre,pre{font-size:18px;background:#f5f5f5;padding:12px 14px;border-radius:6
       s_okfail: '雲端安裝成功 / 失敗',
       decl_intro: '本站是影印機相關的安裝工具，方便快速安裝影印機與印表機驅動程式。',
       decl_body: '・驅動程式皆來自 Ricoh、FUJIFILM、Sharp、Canon、Konica Minolta 等原廠公開提供的通用版本，未經任何修改。<br>・所有腳本原始碼完全公開，可在 <a href="https://github.com/lanyen007/FLGPQT">GitHub</a> 上逐行檢視。<br>・程式只會在您的電腦上安裝驅動、建立印表機連接埠，或依您的選擇建立掃描用的 FTP／共用資料夾。<br>・重灌後常用軟體（irm lanyen.de/pc）只安裝你勾選的項目，來源是 Windows 的 winget，或 LINE、新酷音、AweSun、RustDesk、KMPlayer、Global PotPlayer 的官方安裝檔。<br>・不會讀取、蒐集或上傳任何個人資料、密碼、檔案或信用卡資訊。<br>・唯一對外傳送的是匿名的「使用次數」統計（例如：安裝了一次 Ricoh），不含 IP 以外的任何識別資訊，也不含電腦內容。',
-      decl_https: '若瀏覽器顯示「不安全」，是因為本站的 HTTPS 憑證仍在由 GitHub 核發中，並非網站有惡意程式。',
       dl_intro: '以下是放在 GitHub 的驅動程式與工具，可以直接下載。清單由 FLGPQT 與 DW_tools 的目錄自動產生。MediaFire 和原廠官網的連結不在這裡。',
       dl_search: '搜尋名稱、廠牌、版本或檔名',
       dl_loading: '載入中…',
@@ -169,7 +167,6 @@ body>pre,pre{font-size:18px;background:#f5f5f5;padding:12px 14px;border-radius:6
       s_okfail: 'Cloud install OK / fail',
       decl_intro: 'This site is a copier-related install toolkit for quickly installing MFP and printer drivers.',
       decl_body: '・Drivers come from the public universal packages published by Ricoh, FUJIFILM, Sharp, Canon, Konica Minolta, and similar vendors, unmodified.<br>・All script source is public on <a href="https://github.com/lanyen007/FLGPQT">GitHub</a>.<br>・Scripts only install drivers, create printer ports on your PC, or optionally set up FTP/SMB folders for scanning.<br>・Post-reinstall apps (irm lanyen.de/pc) install only what you select, using Windows winget or the official installers for LINE, Chewing, AweSun, RustDesk, KMPlayer, and Global PotPlayer.<br>・They do not read, collect, or upload personal data, passwords, files, or payment details.<br>・The only outbound telemetry is an anonymous usage counter (e.g. “Ricoh install once”), with no identifiers beyond IP and no PC contents.',
-      decl_https: 'If the browser says “Not secure”, the HTTPS certificate may still be provisioning; it does not mean the site is malware.',
       dl_intro: 'Drivers and tools hosted on GitHub. The list is built from the FLGPQT and DW_tools catalogs. MediaFire and vendor-site links are not listed.',
       dl_search: 'Search name, brand, version, or file',
       dl_loading: 'Loading…',

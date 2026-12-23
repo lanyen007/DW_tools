@@ -61,8 +61,7 @@ $flgItems = @(
     @{ Name = (Get-FlgT '雲端影印機安裝／驅動程式下載' 'Cloud copier install / Driver download'); Sub = @($flgCloud + $flgDl) },
     @{ Name = (Get-FlgT '掃描到電腦／檔案箱小工具／常用工具下載' 'Scan to PC / File box tools / Common tools'); Sub = @($flgScan + $flgBoxMerged + $flgTools) },
     @{ Name = (Get-FlgT '重灌後常用軟體（可勾選安裝）' 'Post-reinstall apps (pick and install)'); Url = $flgB + 'drivers/pc.ps1' },
-    @{ Name = (Get-FlgT 'Ricoh 事務機使用者代碼設定（試用）' 'Ricoh MFP user code (trial)'); Url = 'https://lanyen.de/ricoh-usercode' },
-    @{ Name = (Get-FlgT 'Ricoh 傳真驅動安裝（輸入 IP）' 'Ricoh fax driver install (enter IP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/ricoh-fax' }
+    @{ Name = (Get-FlgT 'Ricoh 事務機使用者代碼設定（試用）' 'Ricoh MFP user code (trial)'); Url = 'https://lanyen.de/ricoh-usercode' }
 )
 # Hidden menu: only reachable by typing 007 at the main menu prompt (never listed)
 $script:FlgHiddenTitle = (Get-FlgT 'RICOH 通訊錄' 'RICOH address book')

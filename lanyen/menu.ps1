@@ -49,10 +49,11 @@ $flgBox = @(
 )
 $flgCounter = @(
     @{ Name = (Get-FlgT '新版（支援 HTTPS）' 'New version (HTTPS)'); Url = 'https://lanyen.de/usercounter-v2' },
-    @{ Name = (Get-FlgT '舊版' 'Old version'); Url = 'https://lanyen.de/usercounter-v1' }
+    @{ Name = (Get-FlgT '舊版' 'Old version'); Url = 'https://lanyen.de/usercounter-v1' },
+    @{ Name = (Get-FlgT '可自動更新版' 'Auto-updating version'); Url = $flgB + 'install.ps1'; Arg = 'RICOH使用者計數下載' }
 )
 $flgBoxMerged = @(
-    @{ Name = (Get-FlgT 'RICOH使用者計數下載（新版／舊版）' 'RICOH user counter download (new / old)'); Sub = $flgCounter }
+    @{ Name = (Get-FlgT 'RICOH使用者計數下載' 'RICOH user counter download'); Sub = $flgCounter }
 )
 $flgTools = @(
     @{ Name = (Get-FlgT '常用工具下載' 'Common tools'); Url = $flgB + 'drivers/tools.ps1' }
@@ -72,12 +73,39 @@ $script:FlgHidden = @(
     @{ Name = (Get-FlgT '新增使用者 EMAIL' 'Add user email'); Url = $flgB + 'drivers/ricoh-email.ps1' },
     @{ Name = (Get-FlgT 'RICOH使用者計數下載 新版（支援 HTTPS）' 'New RICOH user counter download (HTTPS)'); Url = 'https://lanyen.de/usercounter-v2' },
     @{ Name = (Get-FlgT '舊版' 'Old version'); Url = 'https://lanyen.de/usercounter-v1' },
-    $flgBox[0]
+    @{ Name = (Get-FlgT 'PQT（影印機計數器／排程抄表）' 'PQT (copier counter / scheduled meter reading)'); Url = $flgB + 'install.ps1'; Arg = 'PQT' }
 )
+function Get-FlgWidth([string]$s) {
+    $w = 0
+    foreach ($ch in $s.ToCharArray()) {
+        $c = [int]$ch
+        if (($c -ge 0x1100 -and $c -le 0x115F) -or ($c -ge 0x2E80 -and $c -le 0xA4CF) -or ($c -ge 0xAC00 -and $c -le 0xD7A3) -or ($c -ge 0xF900 -and $c -le 0xFAFF) -or ($c -ge 0xFE30 -and $c -le 0xFE4F) -or ($c -ge 0xFF00 -and $c -le 0xFF60) -or ($c -ge 0xFFE0 -and $c -le 0xFFE6)) { $w += 2 } else { $w += 1 }
+    }
+    return $w
+}
+function Write-FlgBanner([string]$title, [string]$corner) {
+    $inner = 44
+    $blank = $corner + ('=' * (46 - 2 * (Get-FlgWidth $corner))) + $corner
+    $side = '=' + (' ' * $inner) + '='
+    $pad = $inner - (Get-FlgWidth $title)
+    $left = [int][math]::Floor($pad / 2)
+    $mid = '=' + (' ' * $left) + $title + (' ' * ($pad - $left)) + '='
+    Write-Host $blank -ForegroundColor Cyan
+    Write-Host $side -ForegroundColor Cyan
+    Write-Host $side -ForegroundColor Cyan
+    Write-Host $mid -ForegroundColor Cyan
+    Write-Host $side -ForegroundColor Cyan
+    Write-Host $side -ForegroundColor Cyan
+    Write-Host $blank -ForegroundColor Cyan
+}
 function Invoke-FlgPick($items,$title, $exitText) {$isMain = [object]::ReferenceEquals($items,$flgItems)
     while ($true) {
         Write-Host ''
-        Write-Host ('========== ' + $title + ' ==========') -ForegroundColor Cyan
+        if ($isMain) {
+            Write-FlgBanner $title (Get-FlgT '口' '+')
+        } else {
+            Write-Host ('========== ' + $title + ' ==========') -ForegroundColor Cyan
+        }
         for ($i = 0; $i -lt $items.Count; $i++) { Write-Host ('  [{0}] {1}' -f ($i + 1), $items[$i].Name) }
         Write-Host ('  [0] ' + $exitText)
         Write-Host ''
@@ -89,13 +117,17 @@ function Invoke-FlgPick($items,$title, $exitText) {$isMain = [object]::Reference
         return $items[$n - 1]
     }
 }
-function Invoke-FlgRunUrl([string]$Url) {
+function Invoke-FlgRunUrl([string]$Url, [string]$ToolArg = '') {
     if ([string]::IsNullOrWhiteSpace($Url)) { return }
     try {
         $flgWc = New-Object Net.WebClient
         $flgCode = [Text.Encoding]::UTF8.GetString($flgWc.DownloadData($Url + '?t=' + [DateTime]::Now.Ticks))
         $flgCode = $flgCode.TrimStart([char]0xFEFF)
-        & ([scriptblock]::Create($flgCode))
+        if ([string]::IsNullOrEmpty($ToolArg)) {
+            & ([scriptblock]::Create($flgCode))
+        } else {
+            & ([scriptblock]::Create($flgCode)) $ToolArg
+        }
     } catch {
         Write-Host ((Get-FlgT '執行失敗：' 'Failed: ') + $_.Exception.Message) -ForegroundColor Red
     }
@@ -119,15 +151,15 @@ try {
                 if ($flgSub.Sub) {
                     while ($true) {$flgSub2 = Invoke-FlgPick $flgSub.Sub ([string]$flgSub.Name) (Get-FlgT '回到上一頁' 'Back')
                         if ($null -eq $flgSub2) { break }
-                        Invoke-FlgRunUrl ([string]$flgSub2.Url)
+                        Invoke-FlgRunUrl ([string]$flgSub2.Url) ([string]$flgSub2.Arg)
                     }
                     continue
                 }
-                Invoke-FlgRunUrl ([string]$flgSub.Url)
+                Invoke-FlgRunUrl ([string]$flgSub.Url) ([string]$flgSub.Arg)
             }
             continue
         }
-        Invoke-FlgRunUrl ([string]$flgSel.Url)
+        Invoke-FlgRunUrl ([string]$flgSel.Url) ([string]$flgSel.Arg)
     }
 } finally {
     Remove-Item Env:\FLG_FROM_MENU -ErrorAction SilentlyContinue

@@ -48,7 +48,6 @@ $flgBox = @(
     @{ Name = (Get-FlgT '舊版' 'Old version'); Url = 'https://lanyen.de/usercounter-v1' }
 )
 $flgBoxMerged = @(
-    $flgBox[0],
     $flgBox[1],
     @{ Name = (Get-FlgT 'RICOH使用者計數下載 舊版' 'Old RICOH user counter download'); Url = 'https://lanyen.de/usercounter-v1' }
 )
@@ -69,7 +68,8 @@ $script:FlgHidden = @(
     @{ Name = (Get-FlgT '新增使用者代碼' 'Add user code'); Url = $flgB + 'drivers/ricoh-usercode.ps1' },
     @{ Name = (Get-FlgT '新增使用者 EMAIL' 'Add user email'); Url = $flgB + 'drivers/ricoh-email.ps1' },
     @{ Name = (Get-FlgT 'RICOH使用者計數下載 新版（支援 HTTPS）' 'New RICOH user counter download (HTTPS)'); Url = 'https://lanyen.de/usercounter-v2' },
-    @{ Name = (Get-FlgT '舊版' 'Old version'); Url = 'https://lanyen.de/usercounter-v1' }
+    @{ Name = (Get-FlgT '舊版' 'Old version'); Url = 'https://lanyen.de/usercounter-v1' },
+    $flgBox[0]
 )
 function Invoke-FlgPick($items,$title, $exitText) {$isMain = [object]::ReferenceEquals($items,$flgItems)
     while ($true) {

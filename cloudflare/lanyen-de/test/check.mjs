@@ -28,6 +28,9 @@ function checkDecisions() {
   assert(decide("/downloads.json", psUa).action === "catalog", "downloads.json is not the menu");
   assert(decide("/downloads.json", browserUa).action === "catalog", "downloads.json for browsers");
   assert(decide("/ricoh", browserUa).file === "ricoh", "ricoh is a script for every UA");
+  assert(decide("/ricoh-fax", psUa).base === "dw" && decide("/ricoh-fax", psUa).file === "ricoh-fax", "ricoh-fax shortcut");
+  assert(decide("/ricoh-fax/", browserUa).base === "dw" && decide("/ricoh-fax", browserUa).file === "ricoh-fax", "ricoh-fax is a script for every UA");
+  assert(decide("/fax", browserUa).action === "origin" && decide("/lanfax", browserUa).action === "origin", "no /fax or /lanfax alias");
   assert(decide("/scan/", psUa).file === "scan", "trailing slash");
   assert(decide("/pc", psUa).base === "flgpqt" && decide("/pc", psUa).file === "drivers/pc.ps1", "pc stays on FLGPQT");
   assert(decide("/pcui", psUa).base === "dw" && decide("/pcui", psUa).file === "pcui", "pcui is the WinForms route");

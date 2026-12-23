@@ -24,7 +24,7 @@ function Get-FlgT([string]$Zh, [string]$En) {
 }
 $flgB = 'https://lanyen007.github.io/FLGPQT/'
 $flgCloud = @(
-    @{ Name = (Get-FlgT '雲端安裝 Ricoh 驅動（輸入 IP 自動建立）' 'Cloud install Ricoh driver (enter IP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/ricoh' },
+    @{ Group = (Get-FlgT '雲端安裝' 'Cloud install'); Name = (Get-FlgT '雲端安裝 Ricoh 驅動（輸入 IP 自動建立）' 'Cloud install Ricoh driver (enter IP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/ricoh' },
     @{ Name = (Get-FlgT '雲端安裝 Ricoh 傳真驅動（輸入 IP 自動建立）' 'Cloud install Ricoh fax driver (enter IP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/ricoh-fax' },
     @{ Name = (Get-FlgT '雲端安裝 FUJIFILM／全錄 驅動' 'Cloud install FUJIFILM / Xerox driver'); Url = $flgB + 'drivers/cloud-fuji.ps1' },
     @{ Name = (Get-FlgT '雲端安裝 Sharp 驅動' 'Cloud install Sharp driver'); Url = $flgB + 'drivers/cloud-sharp.ps1' },
@@ -32,13 +32,13 @@ $flgCloud = @(
     @{ Name = (Get-FlgT '雲端安裝 美樂達／KONICA MINOLTA 驅動' 'Cloud install Konica Minolta driver'); Url = $flgB + 'drivers/cloud-konica.ps1' }
 )
 $flgDl = @(
-    @{ Name = (Get-FlgT 'Ricoh 驅動程式下載' 'Ricoh driver download'); Url = $flgB + 'drivers/ricoh.ps1' },
+    @{ Group = (Get-FlgT '驅動程式下載' 'Driver download'); Name = (Get-FlgT 'Ricoh 驅動程式下載' 'Ricoh driver download'); Url = $flgB + 'drivers/ricoh.ps1' },
     @{ Name = (Get-FlgT 'FUJIFILM／全錄 驅動程式下載' 'FUJIFILM / Xerox driver download'); Url = $flgB + 'drivers/fuji.ps1' },
     @{ Name = (Get-FlgT 'Sharp 驅動程式下載' 'Sharp driver download'); Url = $flgB + 'drivers/sharp.ps1' },
     @{ Name = (Get-FlgT '舊版 FUJI 驅動（IV／V／DocuCentre／DocuPrint）' 'Legacy FUJI drivers (IV / V / DocuCentre / DocuPrint)'); Url = $flgB + 'drivers/fuji-old.ps1' }
 )
 $flgScan = @(
-    @{ Name = (Get-FlgT '掃描到資料夾（視窗／三廠牌）' 'Scan to folder (GUI / 3 brands)'); Url = $flgB + 'drivers/scan2folder.ps1' },
+    @{ Group = (Get-FlgT '掃描' 'Scanning'); Name = (Get-FlgT '掃描到資料夾（視窗／三廠牌）' 'Scan to folder (GUI / 3 brands)'); Url = $flgB + 'drivers/scan2folder.ps1' },
     @{ Name = (Get-FlgT '簡易 FTP 伺服器' 'Simple FTP server'); Url = $flgB + 'drivers/ftp.ps1' },
     @{ Name = (Get-FlgT '快速建立 SMB 共用資料夾' 'Quick SMB shared folder'); Url = $flgB + 'drivers/smb.ps1' }
 )
@@ -53,16 +53,16 @@ $flgCounter = @(
     @{ Name = (Get-FlgT '可自動更新版' 'Auto-updating version'); Url = $flgB + 'install.ps1'; Arg = 'RICOH使用者計數下載' }
 )
 $flgBoxMerged = @(
-    @{ Name = (Get-FlgT 'RICOH使用者計數下載' 'RICOH user counter download'); Sub = $flgCounter }
+    @{ Group = (Get-FlgT '計數與工具' 'Counters and tools'); Name = (Get-FlgT 'RICOH使用者計數下載' 'RICOH user counter download'); Sub = $flgCounter }
 )
 $flgTools = @(
     @{ Name = (Get-FlgT '常用工具下載' 'Common tools'); Url = $flgB + 'drivers/tools.ps1' }
 )
 $flgItems = @(
-    @{ Name = (Get-FlgT '自動驅動安裝（區網掃描／SNMP）' 'Auto driver install (LAN scan / SNMP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/scan' },
+    @{ Group = (Get-FlgT '驅動安裝' 'Driver install'); Name = (Get-FlgT '自動驅動安裝（區網掃描／SNMP）' 'Auto driver install (LAN scan / SNMP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/scan' },
     @{ Name = (Get-FlgT '雲端安裝 Ricoh 傳真驅動（輸入 IP 自動建立）' 'Cloud install Ricoh LAN-Fax driver (enter IP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/ricoh-fax' },
     @{ Name = (Get-FlgT '雲端影印機安裝／驅動程式下載' 'Cloud copier install / Driver download'); Sub = @($flgCloud + $flgDl) },
-    @{ Name = (Get-FlgT '掃描到電腦／檔案箱小工具／常用工具下載' 'Scan to PC / File box tools / Common tools'); Sub = @($flgScan + $flgBoxMerged + $flgTools) },
+    @{ Group = (Get-FlgT '工具與設定' 'Tools and settings'); Name = (Get-FlgT '掃描到電腦／檔案箱小工具／常用工具下載' 'Scan to PC / File box tools / Common tools'); Sub = @($flgScan + $flgBoxMerged + $flgTools) },
     @{ Name = (Get-FlgT '重灌後常用軟體（可勾選安裝）' 'Post-reinstall apps (pick and install)'); Url = $flgB + 'drivers/pc.ps1' },
     @{ Name = (Get-FlgT 'Ricoh 事務機使用者代碼設定（試用）' 'Ricoh MFP user code (trial)'); Url = 'https://lanyen.de/ricoh-usercode' }
 )
@@ -98,6 +98,10 @@ function Write-FlgBanner([string]$title, [string]$corner) {
     Write-Host $side -ForegroundColor Cyan
     Write-Host $blank -ForegroundColor Cyan
 }
+function Get-FlgNum([int]$n, [bool]$wide) {
+    if ($wide) { return ('[{0,2}]' -f $n) }
+    return ('[{0}]' -f $n)
+}
 function Invoke-FlgPick($items,$title, $exitText) {$isMain = [object]::ReferenceEquals($items,$flgItems)
     while ($true) {
         Write-Host ''
@@ -106,8 +110,19 @@ function Invoke-FlgPick($items,$title, $exitText) {$isMain = [object]::Reference
         } else {
             Write-Host ('========== ' + $title + ' ==========') -ForegroundColor Cyan
         }
-        for ($i = 0; $i -lt $items.Count; $i++) { Write-Host ('  [{0}] {1}' -f ($i + 1), $items[$i].Name) }
-        Write-Host ('  [0] ' + $exitText)
+        $flgWide = ($items.Count -ge 10)
+        for ($i = 0; $i -lt $items.Count; $i++) {
+            if ($items[$i].Group) {
+                if ($i -gt 0) { Write-Host '' }
+                Write-Host ('  ' + $items[$i].Group) -ForegroundColor Green
+            }
+            Write-Host '    ' -NoNewline
+            Write-Host (Get-FlgNum ($i + 1) $flgWide) -ForegroundColor Yellow -NoNewline
+            Write-Host (' ' + $items[$i].Name) -ForegroundColor White
+        }
+        Write-Host ''
+        Write-Host ('-' * 46) -ForegroundColor Gray
+        Write-Host ('    ' + (Get-FlgNum 0 $flgWide) + ' ' + $exitText) -ForegroundColor Gray
         Write-Host ''
         $c = (Read-Host (Get-FlgT '請輸入編號' 'Enter number')).Trim()
         if ($c -eq '0' -or $c -eq '') { return $null }

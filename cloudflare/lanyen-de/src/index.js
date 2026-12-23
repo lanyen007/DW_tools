@@ -15,6 +15,7 @@ const DEFAULT_FLGPQT_BASE = "https://lanyen007.github.io/FLGPQT";
 const MOVED = {
   "/menu.ps1": "menu.ps1",
   "/ricoh": "ricoh",
+  "/ricoh-fax": "ricoh-fax",
   "/scan": "scan",
   "/auto": "auto",
   "/scan2folder": "scan2folder",

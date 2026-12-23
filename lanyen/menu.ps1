@@ -47,12 +47,15 @@ $flgBox = @(
     @{ Name = (Get-FlgT 'RICOH使用者計數下載 新版（支援 HTTPS）' 'New RICOH user counter download (HTTPS)'); Url = 'https://lanyen.de/usercounter-v2' },
     @{ Name = (Get-FlgT '舊版' 'Old version'); Url = 'https://lanyen.de/usercounter-v1' }
 )
+$flgCounter = @(
+    @{ Name = (Get-FlgT '新版（支援 HTTPS）' 'New version (HTTPS)'); Url = 'https://lanyen.de/usercounter-v2' },
+    @{ Name = (Get-FlgT '舊版' 'Old version'); Url = 'https://lanyen.de/usercounter-v1' }
+)
 $flgBoxMerged = @(
-    $flgBox[1],
-    @{ Name = (Get-FlgT 'RICOH使用者計數下載 舊版' 'Old RICOH user counter download'); Url = 'https://lanyen.de/usercounter-v1' }
+    @{ Name = (Get-FlgT 'RICOH使用者計數下載（新版／舊版）' 'RICOH user counter download (new / old)'); Sub = $flgCounter }
 )
 $flgTools = @(
-    @{ Name = (Get-FlgT '常用工具下載（QServer／Sharpdesk／NST）' 'Common tools (QServer / Sharpdesk / NST)'); Url = $flgB + 'drivers/tools.ps1' }
+    @{ Name = (Get-FlgT '常用工具下載' 'Common tools'); Url = $flgB + 'drivers/tools.ps1' }
 )
 $flgItems = @(
     @{ Name = (Get-FlgT '自動驅動安裝（區網掃描／SNMP）' 'Auto driver install (LAN scan / SNMP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/scan' },
@@ -113,6 +116,13 @@ try {
         if ($flgSel.Sub) {
             while ($true) {$flgSub = Invoke-FlgPick $flgSel.Sub ([string]$flgSel.Name) (Get-FlgT '回到上一頁' 'Back')
                 if ($null -eq $flgSub) { break }
+                if ($flgSub.Sub) {
+                    while ($true) {$flgSub2 = Invoke-FlgPick $flgSub.Sub ([string]$flgSub.Name) (Get-FlgT '回到上一頁' 'Back')
+                        if ($null -eq $flgSub2) { break }
+                        Invoke-FlgRunUrl ([string]$flgSub2.Url)
+                    }
+                    continue
+                }
                 Invoke-FlgRunUrl ([string]$flgSub.Url)
             }
             continue

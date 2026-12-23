@@ -47,14 +47,19 @@ $flgBox = @(
     @{ Name = (Get-FlgT 'RICOH使用者計數下載 新版（支援 HTTPS）' 'New RICOH user counter download (HTTPS)'); Url = 'https://lanyen.de/usercounter-v2' },
     @{ Name = (Get-FlgT '舊版' 'Old version'); Url = 'https://lanyen.de/usercounter-v1' }
 )
+$flgBoxMerged = @(
+    $flgBox[0],
+    $flgBox[1],
+    @{ Name = (Get-FlgT 'RICOH使用者計數下載 舊版' 'Old RICOH user counter download'); Url = 'https://lanyen.de/usercounter-v1' }
+)
+$flgTools = @(
+    @{ Name = (Get-FlgT '常用工具下載（QServer／Sharpdesk／NST）' 'Common tools (QServer / Sharpdesk / NST)'); Url = $flgB + 'drivers/tools.ps1' }
+)
 $flgItems = @(
     @{ Name = (Get-FlgT '自動驅動安裝（區網掃描／SNMP）' 'Auto driver install (LAN scan / SNMP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/scan' },
     @{ Name = (Get-FlgT '雲端安裝 Ricoh 傳真驅動（輸入 IP 自動建立）' 'Cloud install Ricoh LAN-Fax driver (enter IP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/ricoh-fax' },
-    @{ Name = (Get-FlgT '雲端影印機安裝' 'Cloud copier install'); Sub = $flgCloud },
-    @{ Name = (Get-FlgT '驅動程式下載' 'Driver download'); Sub = $flgDl },
-    @{ Name = (Get-FlgT '掃描到電腦（FTP／SMB）' 'Scan to PC (FTP / SMB)'); Sub = $flgScan },
-    @{ Name = (Get-FlgT '檔案箱小工具（PQT、可自動更新的使用者計數下載）' 'File box tools (PQT, auto-updating user counter)'); Sub = $flgBox },
-    @{ Name = (Get-FlgT '常用工具下載（QServer／Sharpdesk／NST）' 'Common tools (QServer / Sharpdesk / NST)'); Url = $flgB + 'drivers/tools.ps1' },
+    @{ Name = (Get-FlgT '雲端影印機安裝／驅動程式下載' 'Cloud copier install / Driver download'); Sub = @($flgCloud + $flgDl) },
+    @{ Name = (Get-FlgT '掃描到電腦／檔案箱小工具／常用工具下載' 'Scan to PC / File box tools / Common tools'); Sub = @($flgScan + $flgBoxMerged + $flgTools) },
     @{ Name = (Get-FlgT '重灌後常用軟體（可勾選安裝）' 'Post-reinstall apps (pick and install)'); Url = $flgB + 'drivers/pc.ps1' },
     @{ Name = (Get-FlgT 'Ricoh 事務機使用者代碼設定（試用）' 'Ricoh MFP user code (trial)'); Url = 'https://lanyen.de/ricoh-usercode' },
     @{ Name = (Get-FlgT 'Ricoh 傳真驅動安裝（輸入 IP）' 'Ricoh fax driver install (enter IP)'); Url = 'https://lanyen007.github.io/DW_tools/lanyen/ricoh-fax' }

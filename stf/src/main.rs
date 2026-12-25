@@ -12,6 +12,11 @@ use std::thread;
 use std::time::Duration;
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        let dir = stf::paths::data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("crash.log"), format!("{info}"));
+    }));
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help") {
         attach_console();

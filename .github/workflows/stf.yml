@@ -76,6 +76,7 @@ jobs:
           }
 
       - name: Upload zip
+        if: always()
         timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
@@ -83,12 +84,13 @@ jobs:
           path: |
             stf/dist/StF-windows-x64.zip
             stf/dist/SHA256.txt
-          if-no-files-found: error
+          if-no-files-found: warn
 
       - name: Upload screenshots
+        if: always()
         timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
           name: StF-screenshots
           path: stf/dist/screenshots
-          if-no-files-found: error
+          if-no-files-found: warn

@@ -45,6 +45,14 @@ pub struct StfApp {
     preview_for: Option<PathBuf>,
     tray: Option<tray_icon::TrayIcon>,
     quitting: bool,
+    ci_shots: Option<CiShots>,
+}
+
+struct CiShots {
+    dir: PathBuf,
+    step: u8,
+    frames: u32,
+    waiting: bool,
 }
 
 impl StfApp {
@@ -81,8 +89,18 @@ impl StfApp {
             category_edit: String::new(),
             preview_rx: None,
             preview_for: None,
-            tray: create_tray(),
+            tray: if std::env::var("STF_CI_SCREENSHOTS").is_ok() {
+                None
+            } else {
+                create_tray()
+            },
             quitting: false,
+            ci_shots: std::env::var("STF_CI_SCREENSHOTS").ok().map(|dir| CiShots {
+                dir: PathBuf::from(dir),
+                step: 0,
+                frames: 0,
+                waiting: false,
+            }),
         };
         app.reload_scans();
         if std::env::var("STF_UI_PAGE").ok().as_deref() == Some("preview") && !app.scans.is_empty() {
@@ -141,6 +159,78 @@ impl StfApp {
         });
     }
 
+    fn drive_ci_screenshots(&mut self, ctx: &egui::Context) {
+        let Some(shots) = self.ci_shots.as_mut() else {
+            return;
+        };
+        shots.frames += 1;
+        if shots.waiting {
+            let image = ctx.input(|i| {
+                i.events.iter().find_map(|event| match event {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(image) = image {
+                let name = match shots.step {
+                    0 => "01-main.png",
+                    1 => "02-setup-ricoh.png",
+                    _ => "03-preview.png",
+                };
+                let path = shots.dir.join(name);
+                let _ = std::fs::create_dir_all(&shots.dir);
+                let mut rgba = Vec::with_capacity(image.pixels.len() * 4);
+                for px in image.pixels.iter() {
+                    rgba.extend_from_slice(&[px.r(), px.g(), px.b(), px.a()]);
+                }
+                let _ = image::save_buffer(
+                    &path,
+                    &rgba,
+                    image.width() as u32,
+                    image.height() as u32,
+                    image::ColorType::Rgba8,
+                );
+                shots.waiting = false;
+                shots.step += 1;
+                shots.frames = 0;
+                if shots.step == 1 {
+                    self.page = Page::SetupRicoh;
+                } else if shots.step == 2 {
+                    self.page = Page::Main;
+                    self.reload_scans();
+                    if let Some(scan) = self
+                        .scans
+                        .iter()
+                        .find(|s| s.name.to_ascii_lowercase().ends_with(".pdf") && !s.name.contains("損壞") && !s.name.contains("密碼"))
+                        .cloned()
+                        .or_else(|| self.scans.first().cloned())
+                    {
+                        self.selected = Some(0);
+                        self.rename_edit = scan.name.clone();
+                        self.request_preview(scan.path);
+                    }
+                } else {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            return;
+        }
+
+        let ready = match shots.step {
+            0 => shots.frames > 20,
+            1 => shots.frames > 15,
+            _ => self.preview.is_some() && shots.frames > 10,
+        };
+        if ready {
+            shots.waiting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+        } else if shots.frames > 180 {
+            self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     fn take_preview(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.preview_rx {
             if let Ok((path, doc)) = rx.try_recv() {
@@ -158,9 +248,13 @@ impl eframe::App for StfApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_arrivals();
         self.take_preview(ctx);
+        self.drive_ci_screenshots(ctx);
         ctx.request_repaint_after(Duration::from_millis(400));
 
-        if ctx.input(|i| i.viewport().close_requested()) && self.cfg.minimize_to_tray && !self.quitting
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.cfg.minimize_to_tray
+            && !self.quitting
+            && self.ci_shots.is_none()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));

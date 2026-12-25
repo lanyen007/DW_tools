@@ -4,7 +4,8 @@
 mod win {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{
-        CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+        CreateEventW, CreateMutexW, OpenEventW, OpenMutexW, SetEvent, WaitForSingleObject,
+        EVENT_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE,
     };
 
     pub struct InstanceGuard {
@@ -17,12 +18,18 @@ mod win {
             let mutex_name: Vec<u16> = "Local\\StF-ScanToFolder\0".encode_utf16().collect();
             let event_name: Vec<u16> = "Local\\StF-ShowWindow\0".encode_utf16().collect();
             unsafe {
+                let existing = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, mutex_name.as_ptr());
+                let opened = !existing.is_null();
+                if opened {
+                    CloseHandle(existing);
+                }
                 let mutex = CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr());
                 if mutex.is_null() {
                     return None;
                 }
-                let already = windows_sys::Win32::Foundation::GetLastError()
-                    == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
+                let already = opened
+                    || windows_sys::Win32::Foundation::GetLastError()
+                        == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
                 if let Ok(dir) = std::env::var("STF_DATA_DIR") {
                     let _ = std::fs::write(
                         std::path::Path::new(&dir).join("instance.txt"),

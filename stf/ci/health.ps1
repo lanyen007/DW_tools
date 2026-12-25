@@ -91,11 +91,11 @@ try {
   Write-Host 'NO_INTERVAL_OK'
 
   # A burst of address changes must become exactly one check.
-  $alias = (Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Name -notlike '*Loopback*' } | Select-Object -First 1).Name
-  if (-not $alias) { throw 'no active network adapter for the network-change test' }
+  $adapter = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Name -notlike '*Loopback*' } | Select-Object -First 1
+  if (-not $adapter) { throw 'no active network adapter for the network-change test' }
   $before = (Check-Lines).Count
-  New-NetIPAddress -InterfaceAlias $alias -IPAddress '10.255.254.21' -PrefixLength 32 -ErrorAction Stop | Out-Null
-  New-NetIPAddress -InterfaceAlias $alias -IPAddress '10.255.254.22' -PrefixLength 32 -ErrorAction Stop | Out-Null
+  New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.21' -PrefixLength 32 -ErrorAction Stop | Out-Null
+  New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.22' -PrefixLength 32 -ErrorAction Stop | Out-Null
   $deadline = (Get-Date).AddSeconds(15)
   do {
     Start-Sleep -Milliseconds 300

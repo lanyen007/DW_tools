@@ -124,8 +124,13 @@ mod win {
                 5 => DriveKind::Optical,
                 _ => DriveKind::Other,
             };
-            let (label, file_system) = volume_info(&wide);
-            let free_bytes = free_space(&wide);
+            // Volume queries on an empty optical drive or a disconnected disk can hang.
+            let (label, file_system, free_bytes) = if kind == DriveKind::Fixed {
+                let (label, file_system) = volume_info(&wide);
+                (label, file_system, free_space(&wide))
+            } else {
+                (String::new(), String::new(), 0)
+            };
             drives.push(DriveInfo {
                 letter,
                 label,

@@ -333,6 +333,9 @@ pub fn start_server(cfg: FtpConfig, stop: Arc<AtomicBool>) -> Result<(), String>
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _)) => {
+                // The listener is non-blocking; accepted sockets must be blocking
+                // or the first read can fail and drop the copier connection.
+                let _ = stream.set_nonblocking(false);
                 let cfg2 = cfg.clone();
                 thread::spawn(move || handle_client(stream, cfg2));
             }

@@ -48,5 +48,19 @@ fn main() {
         println!("CATALOGS_OK");
         return;
     }
+    if args.iter().any(|a| a == "--ftp-ci") {
+        if let Err(e) = app::ftp_ci() {
+            console::err(&e);
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--smb-ci") {
+        if let Err(e) = app::smb_ci() {
+            console::err(&e);
+            std::process::exit(1);
+        }
+        return;
+    }
     app::run_menu();
 }

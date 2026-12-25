@@ -100,75 +100,89 @@ jobs:
             Remove-Printer -Name $printer -ErrorAction SilentlyContinue
           }
 
-          # SMB share create/remove if admin
+          # SMB via the product code path
           $share = 'lanyenci'
           $folder = Join-Path $env:RUNNER_TEMP 'lanyen-smb-scan'
           New-Item -ItemType Directory -Path $folder -Force | Out-Null
+          $env:LANYEN_SMB_ROOT = $folder
+          $env:LANYEN_SMB_SHARE = $share
           try {
-            cmd /c "net share $share=$folder" | Write-Host
-            $shares = cmd /c "net share"
-            if ($shares -notmatch $share) { throw "SMB share was not created" }
+            $smbOut = & (Join-Path $exeDir 'lanyen-offline.exe') --smb-ci | Out-String
+            Write-Host $smbOut
+            if ($smbOut -notlike '*SMB_CI_OK*') { throw "SMB CI failed`n$smbOut" }
+            $listed = Get-SmbShare -Name $share -ErrorAction Stop
+            if ($listed.Path -ne $folder) { throw "SMB share path mismatch: $($listed.Path)" }
             Write-Host 'SMB_OK'
           } finally {
             cmd /c "net share $share /delete /y" | Out-Null
           }
 
-          # FTP: start a listener in the same protocol the Rust server implements, by running a short Rust-equivalent is not available.
-          # Launch the built exe is menu-driven. Use .NET FtpWebRequest against a process started from the crate tests is not on Windows runner as a lib.
-          # Start the release exe is not needed if we compile and run cargo test which includes FTP path tests.
-          # Additional live FTP: start powershell is not the product. Run the product FTP by feeding menu keys.
+          # FTP via the product server
+          $ftpRoot = Join-Path $env:RUNNER_TEMP 'lanyen-ftp-root'
+          New-Item -ItemType Directory -Path $ftpRoot -Force | Out-Null
+          $stopFile = Join-Path ([IO.Path]::GetTempPath()) 'lanyen-ftp-ci.stop'
+          if (Test-Path -LiteralPath $stopFile) { Remove-Item -LiteralPath $stopFile -Force }
           $psi = New-Object System.Diagnostics.ProcessStartInfo
           $psi.FileName = Join-Path $exeDir 'lanyen-offline.exe'
+          $psi.Arguments = '--ftp-ci'
           $psi.WorkingDirectory = $exeDir
-          $psi.RedirectStandardInput = $true
-          $psi.RedirectStandardOutput = $true
-          $psi.RedirectStandardError = $true
           $psi.UseShellExecute = $false
+          $psi.RedirectStandardOutput = $true
+          $psi.Environment['LANYEN_FTP_ROOT'] = $ftpRoot
+          $psi.Environment['LANYEN_FTP_PORT'] = '2121'
           $p = [System.Diagnostics.Process]::Start($psi)
-          # main 4 -> scan/tools, then 2 FTP, then 1 start, then Enter to stop, then 0 back, 0 exit
-          Start-Sleep -Seconds 1
-          $p.StandardInput.WriteLine('4')
-          Start-Sleep -Milliseconds 400
-          $p.StandardInput.WriteLine('2')
-          Start-Sleep -Milliseconds 400
-          $p.StandardInput.WriteLine('1')
-          Start-Sleep -Seconds 2
-          $client = New-Object System.Net.Sockets.TcpClient
-          $connected = $false
-          foreach ($port in 21,2121) {
+          $ready = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
             try {
-              $client = New-Object System.Net.Sockets.TcpClient
-              $iar = $client.BeginConnect('127.0.0.1', $port, $null, $null)
-              if ($iar.AsyncWaitHandle.WaitOne(1500, $false) -and $client.Connected) {
-                $connected = $true
-                $stream = $client.GetStream()
-                $reader = New-Object IO.StreamReader($stream)
-                $writer = New-Object IO.StreamWriter($stream)
-                $writer.NewLine = "`r`n"; $writer.AutoFlush = $true
-                $banner = $reader.ReadLine()
-                Write-Host "FTP_BANNER $banner"
-                $writer.WriteLine('USER scanner')
-                [void]$reader.ReadLine()
-                $writer.WriteLine('PASS scanner1234')
-                $login = $reader.ReadLine()
-                Write-Host "FTP_LOGIN $login"
-                if ($login -notlike '230*') { throw "FTP login failed: $login" }
-                $writer.WriteLine('QUIT')
-                Write-Host 'FTP_OK'
-                break
-              }
-            } catch {
-              Write-Host "FTP port $port : $($_.Exception.Message)"
-            } finally {
-              try { $client.Close() } catch {}
-            }
+              $probe = New-Object System.Net.Sockets.TcpClient
+              $probe.Connect('127.0.0.1', 2121)
+              $probe.Close()
+              $ready = $true
+              break
+            } catch {}
           }
-          $p.StandardInput.WriteLine('')
-          Start-Sleep -Milliseconds 400
-          $p.StandardInput.WriteLine('0')
-          $p.StandardInput.WriteLine('0')
+          if (-not $ready) { throw 'FTP server did not start on 2121' }
+          $client = New-Object System.Net.Sockets.TcpClient
+          $client.Connect('127.0.0.1', 2121)
+          $stream = $client.GetStream()
+          $reader = New-Object IO.StreamReader($stream)
+          $writer = New-Object IO.StreamWriter($stream)
+          $writer.NewLine = "`r`n"
+          $writer.AutoFlush = $true
+          $banner = $reader.ReadLine()
+          Write-Host "FTP_BANNER $banner"
+          if ($banner -notlike '220*') { throw "FTP banner failed: $banner" }
+          $writer.WriteLine('USER scanner')
+          [void]$reader.ReadLine()
+          $writer.WriteLine('PASS scanner1234')
+          $login = $reader.ReadLine()
+          Write-Host "FTP_LOGIN $login"
+          if ($login -notlike '230*') { throw "FTP login failed: $login" }
+          $writer.WriteLine('PASV')
+          $pasv = $reader.ReadLine()
+          Write-Host "FTP_PASV $pasv"
+          if ($pasv -notmatch '\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\)') { throw "PASV failed: $pasv" }
+          $dataPort = ([int]$Matches[5] * 256) + [int]$Matches[6]
+          $writer.WriteLine('STOR ci-scan.txt')
+          $stor = $reader.ReadLine()
+          if ($stor -notlike '150*') { throw "STOR not accepted: $stor" }
+          $data = New-Object System.Net.Sockets.TcpClient
+          $data.Connect('127.0.0.1', $dataPort)
+          $bytes = [Text.Encoding]::ASCII.GetBytes('scan-ok')
+          $data.GetStream().Write($bytes, 0, $bytes.Length)
+          $data.Close()
+          $done = $reader.ReadLine()
+          Write-Host "FTP_STOR $done"
+          if ($done -notlike '226*') { throw "STOR failed: $done" }
+          $writer.WriteLine('QUIT')
+          $client.Close()
+          $saved = Join-Path $ftpRoot 'ci-scan.txt'
+          if (-not (Test-Path -LiteralPath $saved)) { throw 'FTP did not save the uploaded file' }
+          if ((Get-Content -LiteralPath $saved -Raw) -notlike '*scan-ok*') { throw 'FTP file content mismatch' }
+          Set-Content -LiteralPath $stopFile -Value 'stop' -Encoding ASCII
           if (-not $p.WaitForExit(8000)) { $p.Kill() }
-          if (-not $connected) { throw 'FTP server did not accept a connection on 21 or 2121' }
+          Write-Host 'FTP_OK'
 
       - name: Driver staging dry check
         run: |

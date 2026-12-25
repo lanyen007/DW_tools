@@ -975,6 +975,57 @@ pub fn self_test() -> Result<(), String> {
     Ok(())
 }
 
+pub fn ftp_ci() -> Result<(), String> {
+    let root = std::env::var("LANYEN_FTP_ROOT").unwrap_or_else(|_| {
+        std::env::temp_dir().join("lanyen-ftp-ci").to_string_lossy().into_owned()
+    });
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let port: u16 = std::env::var("LANYEN_FTP_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2121);
+    let stop_file = std::env::temp_dir().join("lanyen-ftp-ci.stop");
+    let _ = fs::remove_file(&stop_file);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = Arc::clone(&stop);
+    let stop_file2 = stop_file.clone();
+    thread::spawn(move || {
+        while !stop_file2.exists() {
+            thread::sleep(std::time::Duration::from_millis(100));
+        }
+        stop2.store(true, Ordering::SeqCst);
+    });
+    let cfg = FtpConfig {
+        root: PathBuf::from(root),
+        user: "scanner".into(),
+        pass: "scanner1234".into(),
+        anonymous: false,
+        port,
+        pasv_start: 50000,
+        pasv_end: 50010,
+        advertise_ip: "127.0.0.1".into(),
+    };
+    println!("FTP_CI_READY {port}");
+    ftp::start_server(cfg, stop)
+}
+
+pub fn smb_ci() -> Result<(), String> {
+    need_windows()?;
+    if !admin::is_admin() {
+        return Err("SMB CI 需要系統管理員。".into());
+    }
+    let folder = std::env::var("LANYEN_SMB_ROOT").unwrap_or_else(|_| {
+        std::env::temp_dir().join("lanyen-smb-ci").to_string_lossy().into_owned()
+    });
+    let share = std::env::var("LANYEN_SMB_SHARE").unwrap_or_else(|_| "lanyenci".into());
+    smb::create_share(&folder, &share, "scanner", "scanner1234", false)?;
+    if !smb::share_exists(&share) {
+        return Err(format!("共用 {share} 建立後查不到。"));
+    }
+    println!("SMB_CI_OK {share}");
+    Ok(())
+}
+
 pub fn ci_missing_check() -> Result<(), String> {
     match prepare::require_package("RICOH_PCL6_UPD_x64_4.46.0.0.zip") {
         Ok(_) => {

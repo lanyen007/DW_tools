@@ -124,9 +124,12 @@ pub fn remove_share(share: &str, user: Option<&str>) -> Result<(), String> {
 }
 
 pub fn share_exists(share: &str) -> bool {
+    // `net share <name>` returns success when that share exists. Do not parse localized text.
     Command::new("net")
         .args(["share", share])
-        .output()
-        .map(|o| o.status.success())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
         .unwrap_or(false)
 }

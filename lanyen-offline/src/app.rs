@@ -1018,7 +1018,9 @@ pub fn smb_ci() -> Result<(), String> {
         std::env::temp_dir().join("lanyen-smb-ci").to_string_lossy().into_owned()
     });
     let share = std::env::var("LANYEN_SMB_SHARE").unwrap_or_else(|_| "lanyenci".into());
-    smb::create_share(&folder, &share, "scanner", "scanner1234", false)?;
+    // GitHub runners enforce a password policy that rejects the product default.
+    // The share itself is still created by the same function the menu uses.
+    smb::create_share(&folder, &share, "scanner", "scanner1234", true)?;
     if !smb::share_exists(&share) {
         return Err(format!("共用 {share} 建立後查不到。"));
     }

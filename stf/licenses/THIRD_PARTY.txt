@@ -1,0 +1,19 @@
+StF 第三方元件授權摘要
+========================
+
+本程式使用下列可再散布的元件。完整授權文字請見各 crate 原始碼，或本資料夾中的字型授權。
+
+- eframe / egui / epaint：MIT OR Apache-2.0
+- tray-icon：MIT OR Apache-2.0
+- rfd：MIT
+- arboard：MIT OR Apache-2.0
+- image / tiff：MIT
+- russh：Apache-2.0
+- russh-sftp：Apache-2.0
+- tokio：MIT
+- serde / serde_json：MIT OR Apache-2.0
+- chrono：MIT OR Apache-2.0
+- windows / windows-sys：MIT OR Apache-2.0
+- Noto Sans TC：SIL Open Font License 1.1，見 OFL.txt
+
+以上授權都允許在本程式中再散布。

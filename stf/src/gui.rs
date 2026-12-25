@@ -1,0 +1,739 @@
+use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
+use stf::config::AppConfig;
+use stf::files::{self, ScanEntry};
+use stf::netinfo;
+use stf::preview::{self, PreviewDoc};
+use stf::samples;
+use stf::secrets;
+use stf::services::ServiceHub;
+use stf::smb;
+use stf::watch::ArrivalTracker;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Main,
+    Receive,
+    SetupRicoh,
+    SetupSharp,
+    SetupFuji,
+    Help,
+}
+
+pub struct StfApp {
+    cfg: AppConfig,
+    hub: ServiceHub,
+    page: Page,
+    scans: Vec<ScanEntry>,
+    selected: Option<usize>,
+    query: String,
+    preview: Option<PreviewDoc>,
+    preview_page: usize,
+    preview_tex: Option<TextureHandle>,
+    thumb_tex: Vec<(PathBuf, TextureHandle)>,
+    tracker: ArrivalTracker,
+    last_poll: Instant,
+    status: String,
+    smb_password_edit: String,
+    sftp_password_edit: String,
+    ftp_password_edit: String,
+    rename_edit: String,
+    category_edit: String,
+    preview_rx: Option<Receiver<(PathBuf, PreviewDoc)>>,
+    preview_for: Option<PathBuf>,
+    tray: Option<tray_icon::TrayIcon>,
+    quitting: bool,
+}
+
+impl StfApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, cfg: AppConfig) -> Self {
+        install_fonts(&cc.egui_ctx);
+        let mut hub = ServiceHub::default();
+        hub.apply(&cfg);
+        let page = match std::env::var("STF_UI_PAGE").ok().as_deref() {
+            Some("receive") => Page::Receive,
+            Some("setup-ricoh") => Page::SetupRicoh,
+            Some("setup-sharp") => Page::SetupSharp,
+            Some("setup-fuji") => Page::SetupFuji,
+            Some("help") => Page::Help,
+            _ => Page::Main,
+        };
+        let mut app = Self {
+            cfg,
+            hub,
+            page,
+            scans: Vec::new(),
+            selected: None,
+            query: String::new(),
+            preview: None,
+            preview_page: 0,
+            preview_tex: None,
+            thumb_tex: Vec::new(),
+            tracker: ArrivalTracker::default(),
+            last_poll: Instant::now() - Duration::from_secs(5),
+            status: "就緒".into(),
+            smb_password_edit: String::new(),
+            sftp_password_edit: String::new(),
+            ftp_password_edit: String::new(),
+            rename_edit: String::new(),
+            category_edit: String::new(),
+            preview_rx: None,
+            preview_for: None,
+            tray: create_tray(),
+            quitting: false,
+        };
+        app.reload_scans();
+        if std::env::var("STF_UI_PAGE").ok().as_deref() == Some("preview") && !app.scans.is_empty() {
+            app.selected = Some(0);
+            app.rename_edit = app.scans[0].name.clone();
+            let path = app.scans[0].path.clone();
+            app.request_preview(path);
+        }
+        app
+    }
+
+    fn reload_scans(&mut self) {
+        self.scans = files::list_scans(&self.cfg.scan_folder, &self.query);
+        if let Some(i) = self.selected {
+            if i >= self.scans.len() {
+                self.selected = None;
+            }
+        }
+    }
+
+    fn poll_arrivals(&mut self) {
+        if self.last_poll.elapsed() < Duration::from_millis(700) {
+            return;
+        }
+        self.last_poll = Instant::now();
+        let ready = self.tracker.poll_ready(&self.cfg.scan_folder);
+        if !ready.is_empty() {
+            self.status = format!("收到 {} 個新掃描檔", ready.len());
+            self.reload_scans();
+        } else {
+            let latest = files::list_scans(&self.cfg.scan_folder, &self.query);
+            if latest.len() != self.scans.len() {
+                self.scans = latest;
+            }
+        }
+    }
+
+    fn request_preview(&mut self, path: PathBuf) {
+        if self.preview_for.as_ref() == Some(&path) {
+            return;
+        }
+        self.preview_for = Some(path.clone());
+        self.preview = None;
+        self.preview_page = 0;
+        self.preview_tex = None;
+        let (tx, rx) = mpsc::channel();
+        self.preview_rx = Some(rx);
+        std::thread::spawn(move || {
+            let doc = std::panic::catch_unwind(|| preview::render_file(&path, 1200)).unwrap_or(
+                preview::PreviewDoc {
+                    pages: Vec::new(),
+                    error: Some("預覽這個檔案時發生錯誤，程式仍可繼續使用。".into()),
+                },
+            );
+            let _ = tx.send((path, doc));
+        });
+    }
+
+    fn take_preview(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.preview_rx {
+            if let Ok((path, doc)) = rx.try_recv() {
+                if self.preview_for.as_ref() == Some(&path) {
+                    self.preview = Some(doc);
+                    self.preview_tex = None;
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for StfApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_arrivals();
+        self.take_preview(ctx);
+        ctx.request_repaint_after(Duration::from_millis(400));
+
+        if ctx.input(|i| i.viewport().close_requested()) && self.cfg.minimize_to_tray && !self.quitting
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.status = "已縮到系統匣，仍繼續接收掃描。".into();
+        }
+
+        if let Some(tray) = &self.tray {
+            while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
+                if matches!(event, tray_icon::TrayIconEvent::Click { .. }) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+            }
+            let _ = tray;
+        }
+        while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
+            match event.id.0.as_str() {
+                "show" => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                "quit" => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                _ => {}
+            }
+        }
+
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("StF 掃描到資料夾");
+                ui.separator();
+                if ui.selectable_label(self.page == Page::Main, "掃描檔").clicked() {
+                    self.page = Page::Main;
+                }
+                if ui.selectable_label(self.page == Page::Receive, "接收設定").clicked() {
+                    self.page = Page::Receive;
+                }
+                if ui.selectable_label(self.page == Page::SetupRicoh, "Ricoh 設定").clicked() {
+                    self.page = Page::SetupRicoh;
+                }
+                if ui.selectable_label(self.page == Page::SetupSharp, "Sharp 設定").clicked() {
+                    self.page = Page::SetupSharp;
+                }
+                if ui.selectable_label(self.page == Page::SetupFuji, "Fuji 設定").clicked() {
+                    self.page = Page::SetupFuji;
+                }
+                if ui.selectable_label(self.page == Page::Help, "使用說明").clicked() {
+                    self.page = Page::Help;
+                }
+            });
+        });
+
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(format!(
+                    "SMB：{}　SFTP：{}　FTP：{}",
+                    if self.hub.smb_running() { "執行中" } else { "未啟動" },
+                    if self.hub.sftp_running { "執行中" } else { "未啟動" },
+                    if self.hub.ftp_running { "執行中" } else { "未啟動" }
+                ));
+                ui.separator();
+                if self.hub.last_error.is_empty() {
+                    ui.label(&self.status);
+                } else {
+                    ui.colored_label(Color32::from_rgb(160, 40, 40), &self.hub.last_error);
+                }
+            });
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| match self.page {
+            Page::Main => self.ui_main(ui),
+            Page::Receive => self.ui_receive(ui),
+            Page::SetupRicoh => self.ui_setup(ui, Brand::Ricoh),
+            Page::SetupSharp => self.ui_setup(ui, Brand::Sharp),
+            Page::SetupFuji => self.ui_setup(ui, Brand::Fuji),
+            Page::Help => self.ui_help(ui),
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Brand {
+    Ricoh,
+    Sharp,
+    Fuji,
+}
+
+impl StfApp {
+    fn ui_main(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("掃描資料夾：");
+            ui.label(self.cfg.scan_folder.display().to_string());
+            if ui.button("選擇資料夾").clicked() {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.cfg.scan_folder = dir;
+                    let _ = self.cfg.save();
+                    self.reload_scans();
+                }
+            }
+            if ui.button("放入範例掃描").clicked() {
+                let _ = samples::write_samples(&self.cfg.scan_folder);
+                self.reload_scans();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("搜尋檔名：");
+            if ui.text_edit_singleline(&mut self.query).changed() {
+                self.reload_scans();
+            }
+        });
+        ui.separator();
+        let ctx = ui.ctx().clone();
+        ui.columns(2, |cols| {
+            cols[0].label("掃描檔");
+            egui::ScrollArea::vertical()
+                .id_salt("scan-list")
+                .max_height(520.0)
+                .show(&mut cols[0], |ui| {
+                    let mut clicked = None;
+                    for (i, scan) in self.scans.iter().enumerate() {
+                        let label = if scan.folder.is_empty() {
+                            format!("{}    {}", scan.name, scan.modified)
+                        } else {
+                            format!("{} / {}    {}", scan.folder, scan.name, scan.modified)
+                        };
+                        if ui.selectable_label(self.selected == Some(i), label).clicked() {
+                            clicked = Some(i);
+                        }
+                    }
+                    if let Some(i) = clicked {
+                        self.selected = Some(i);
+                        self.rename_edit = self.scans[i].name.clone();
+                        let path = self.scans[i].path.clone();
+                        self.request_preview(path);
+                    }
+                });
+
+            cols[1].label("預覽");
+            if let Some(i) = self.selected {
+                if let Some(scan) = self.scans.get(i).cloned() {
+                    cols[1].horizontal(|ui| {
+                        if ui.button("開啟").clicked() {
+                            if let Err(e) = files::open_default(&scan.path) {
+                                self.status = e.message;
+                            }
+                        }
+                        if ui.button("刪除到資源回收筒").clicked() {
+                            match files::recycle(&scan.path) {
+                                Ok(()) => {
+                                    self.selected = None;
+                                    self.preview = None;
+                                    self.reload_scans();
+                                }
+                                Err(e) => self.status = e.message,
+                            }
+                        }
+                    });
+                    cols[1].horizontal(|ui| {
+                        ui.label("重新命名：");
+                        ui.text_edit_singleline(&mut self.rename_edit);
+                        if ui.button("套用").clicked() {
+                            match files::rename_scan(&scan.path, &self.rename_edit) {
+                                Ok(_) => self.reload_scans(),
+                                Err(e) => self.status = e.message,
+                            }
+                        }
+                    });
+                    cols[1].horizontal(|ui| {
+                        ui.label("分類資料夾：");
+                        ui.text_edit_singleline(&mut self.category_edit);
+                        if ui.button("移入分類").clicked() {
+                            match files::create_category(&self.cfg.scan_folder, &self.category_edit)
+                            {
+                                Ok(dir) => match files::move_scan(&scan.path, &dir) {
+                                    Ok(_) => self.reload_scans(),
+                                    Err(e) => self.status = e.message,
+                                },
+                                Err(e) => self.status = e.message,
+                            }
+                        }
+                    });
+                    let cats = files::list_categories(&self.cfg.scan_folder);
+                    cols[1].horizontal_wrapped(|ui| {
+                        for cat in cats {
+                            if cat.is_empty() {
+                                continue;
+                            }
+                            if ui.button(format!("移到 {cat}")).clicked() {
+                                let dir = self.cfg.scan_folder.join(&cat);
+                                if let Err(e) = files::move_scan(&scan.path, &dir) {
+                                    self.status = e.message;
+                                } else {
+                                    self.reload_scans();
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+            match &self.preview {
+                Some(doc) if doc.error.is_some() => {
+                    cols[1].colored_label(
+                        Color32::from_rgb(160, 40, 40),
+                        doc.error.clone().unwrap_or_default(),
+                    );
+                }
+                Some(doc) if !doc.pages.is_empty() => {
+                    let page_count = doc.pages.len();
+                    cols[1].horizontal(|ui| {
+                        if ui.button("上一頁").clicked() && self.preview_page > 0 {
+                            self.preview_page -= 1;
+                            self.preview_tex = None;
+                        }
+                        ui.label(format!("第 {} / {} 頁", self.preview_page + 1, page_count));
+                        if ui.button("下一頁").clicked() && self.preview_page + 1 < page_count {
+                            self.preview_page += 1;
+                            self.preview_tex = None;
+                        }
+                    });
+                    if self.preview_tex.is_none() {
+                        if let Some(page) = doc.pages.get(self.preview_page) {
+                            let image = ColorImage::from_rgba_unmultiplied(
+                                [page.width as usize, page.height as usize],
+                                &page.rgba,
+                            );
+                            self.preview_tex = Some(ctx.load_texture(
+                                "preview",
+                                image,
+                                TextureOptions::LINEAR,
+                            ));
+                        }
+                    }
+                    if let Some(tex) = &self.preview_tex {
+                        cols[1].image((tex.id(), tex.size_vec2()));
+                    }
+                }
+                Some(_) => {
+                    cols[1].label("沒有可顯示的預覽。");
+                }
+                None if self.selected.is_some() => {
+                    cols[1].label("正在產生預覽…");
+                }
+                None => {
+                    cols[1].label("請選擇一個掃描檔。");
+                }
+            }
+        });
+    }
+
+    fn ui_receive(&mut self, ui: &mut egui::Ui) {
+        ui.heading("接收設定");
+        ui.label("SMB 是主要方式，使用 Windows 內建檔案共用。建立或復原共用時才需要系統管理員權限。");
+        ui.separator();
+        ui.label("SMB");
+        ui.horizontal(|ui| {
+            ui.label("共用名稱");
+            ui.text_edit_singleline(&mut self.cfg.smb_share);
+            ui.label("專用帳戶");
+            ui.text_edit_singleline(&mut self.cfg.smb_user);
+        });
+        ui.horizontal(|ui| {
+            ui.label("密碼");
+            ui.add(egui::TextEdit::singleline(&mut self.smb_password_edit).password(true));
+            if ui.button("產生密碼").clicked() {
+                self.smb_password_edit = secrets::generate_password();
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("建立 SMB 共用").clicked() {
+                self.setup_smb();
+            }
+            if ui.button("復原 SMB 設定").clicked() {
+                self.undo_smb();
+            }
+        });
+
+        ui.separator();
+        ui.checkbox(&mut self.cfg.sftp_enabled, "啟用 SFTP（較新的 Fuji 機型可用）");
+        ui.horizontal(|ui| {
+            ui.label("連接埠");
+            ui.add(egui::DragValue::new(&mut self.cfg.sftp_port).range(1..=65535));
+            ui.label("使用者");
+            ui.text_edit_singleline(&mut self.cfg.sftp_user);
+        });
+        ui.horizontal(|ui| {
+            ui.label("密碼");
+            ui.add(egui::TextEdit::singleline(&mut self.sftp_password_edit).password(true));
+            if ui.button("產生 SFTP 密碼").clicked() {
+                self.sftp_password_edit = secrets::generate_password();
+            }
+        });
+        ui.checkbox(
+            &mut self.cfg.sftp_legacy_algorithms,
+            "允許舊型 SSH 演算法（預設關閉。只在舊影印機無法連線時才開啟）",
+        );
+        if self.cfg.sftp_legacy_algorithms {
+            ui.colored_label(
+                Color32::from_rgb(140, 80, 20),
+                "舊演算法比較不安全，確認舊機需要後再使用。",
+            );
+        }
+
+        ui.separator();
+        ui.checkbox(
+            &mut self.cfg.ftp_enabled,
+            "啟用 FTP（預設關閉。FTP 沒有加密，只作為舊影印機的備援）",
+        );
+        ui.horizontal(|ui| {
+            ui.label("連接埠");
+            ui.add(egui::DragValue::new(&mut self.cfg.ftp_port).range(1..=65535));
+            ui.label("使用者");
+            ui.text_edit_singleline(&mut self.cfg.ftp_user);
+        });
+        ui.horizontal(|ui| {
+            ui.label("密碼");
+            ui.add(egui::TextEdit::singleline(&mut self.ftp_password_edit).password(true));
+            if ui.button("產生 FTP 密碼").clicked() {
+                self.ftp_password_edit = secrets::generate_password();
+            }
+        });
+        ui.label(format!(
+            "FTP 被動模式連接埠：{} 到 {}",
+            self.cfg.ftp_pasv_start, self.cfg.ftp_pasv_end
+        ));
+
+        ui.separator();
+        ui.checkbox(&mut self.cfg.start_with_windows, "開機時自動啟動");
+        ui.checkbox(&mut self.cfg.minimize_to_tray, "關閉視窗時縮到系統匣並繼續接收");
+        if ui.button("儲存並套用").clicked() {
+            self.save_and_apply();
+        }
+    }
+
+    fn setup_smb(&mut self) {
+        if let Err(e) = AppConfig::require_password(&self.smb_password_edit) {
+            self.hub.last_error = e.message;
+            return;
+        }
+        if let Err(e) = self.cfg.set_smb_password(&self.smb_password_edit) {
+            self.hub.last_error = e.message;
+            return;
+        }
+        let _ = self.cfg.save();
+        if !smb::is_admin() {
+            let args = vec!["--elevated-smb-setup".into()];
+            match smb::request_elevation(&args) {
+                Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成 SMB 設定。".into(),
+                Err(e) => self.hub.last_error = e.message,
+            }
+            return;
+        }
+        match smb::setup_share(
+            &self.cfg.scan_folder,
+            &self.cfg.smb_share,
+            &self.cfg.smb_user,
+            &self.smb_password_edit,
+        ) {
+            Ok(_) => {
+                self.cfg.smb_ready = true;
+                let _ = self.cfg.save();
+                self.status = "SMB 共用已建立。".into();
+                self.hub.last_error.clear();
+            }
+            Err(e) => self.hub.last_error = e.message,
+        }
+    }
+
+    fn undo_smb(&mut self) {
+        if !smb::is_admin() {
+            let args = vec!["--elevated-smb-undo".into()];
+            match smb::request_elevation(&args) {
+                Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成復原。".into(),
+                Err(e) => self.hub.last_error = e.message,
+            }
+            return;
+        }
+        match smb::undo_share() {
+            Ok(()) => {
+                self.cfg.smb_ready = false;
+                let _ = self.cfg.save();
+                self.status = "已復原 StF 建立的 SMB 共用、帳戶與防火牆規則。".into();
+            }
+            Err(e) => self.hub.last_error = e.message,
+        }
+    }
+
+    fn save_and_apply(&mut self) {
+        if !self.sftp_password_edit.is_empty() {
+            if let Err(e) = AppConfig::require_password(&self.sftp_password_edit) {
+                self.hub.last_error = e.message;
+                return;
+            }
+            let _ = self.cfg.set_sftp_password(&self.sftp_password_edit);
+        }
+        if !self.ftp_password_edit.is_empty() {
+            if let Err(e) = AppConfig::require_password(&self.ftp_password_edit) {
+                self.hub.last_error = e.message;
+                return;
+            }
+            let _ = self.cfg.set_ftp_password(&self.ftp_password_edit);
+        }
+        if self.cfg.sftp_enabled && self.cfg.sftp_password().unwrap_or_default().is_empty() {
+            self.hub.last_error = "啟用 SFTP 前請先設定密碼。".into();
+            return;
+        }
+        if self.cfg.ftp_enabled && self.cfg.ftp_password().unwrap_or_default().is_empty() {
+            self.hub.last_error = "啟用 FTP 前請先設定密碼。".into();
+            return;
+        }
+        let _ = stf::autostart::set_enabled(self.cfg.start_with_windows);
+        let _ = self.cfg.save();
+        self.hub.apply(&self.cfg);
+        if self.hub.last_error.is_empty() {
+            self.status = "設定已套用。".into();
+        }
+    }
+
+    fn ui_setup(&mut self, ui: &mut egui::Ui, brand: Brand) {
+        let pc = netinfo::computer_name();
+        let ip = netinfo::primary_ipv4();
+        let smb_pass = self.cfg.smb_password().unwrap_or_default();
+        let sftp_pass = self.cfg.sftp_password().unwrap_or_default();
+        let ftp_pass = self.cfg.ftp_password().unwrap_or_default();
+        match brand {
+            Brand::Ricoh => {
+                ui.heading("Ricoh 影印機要填的資料");
+                ui.label("依據 Ricoh IM C 系列使用說明：Scan to Folder 可使用 SMB 與 FTP。第一版不會寫入影印機通訊錄。");
+                ui.label("說明中的欄位名稱：Path、Login User Name、Login Password；FTP 另有 Server Name、Port Number。");
+                copy_row(ui, "電腦名稱", &pc);
+                copy_row(ui, "電腦 IP", &ip);
+                copy_row(ui, "SMB Path", &format!("\\\\{}\\{}", pc, self.cfg.smb_share));
+                copy_row(ui, "SMB Path（用 IP）", &format!("\\\\{}\\{}", ip, self.cfg.smb_share));
+                copy_row(ui, "SMB 使用者", &format!("{}\\{}", pc, self.cfg.smb_user));
+                copy_row(ui, "SMB 密碼", &smb_pass);
+                copy_row(ui, "FTP Server Name", &ip);
+                copy_row(ui, "FTP Port Number", &self.cfg.ftp_port.to_string());
+                copy_row(ui, "FTP Path", "/");
+                copy_row(ui, "FTP 使用者", &self.cfg.ftp_user);
+                copy_row(ui, "FTP 密碼", &ftp_pass);
+            }
+            Brand::Sharp => {
+                ui.heading("Sharp 影印機要填的資料");
+                ui.label("依據 Sharp BP 系列網頁說明：Network Folder 與 FTP。未找到 SFTP 的原廠說明，因此不列出 SFTP。");
+                ui.label("說明中的欄位名稱：Network Folder Path、Hostname or IP Address、Port Number、Directory、User Name、Password。");
+                copy_row(ui, "電腦名稱", &pc);
+                copy_row(ui, "電腦 IP", &ip);
+                copy_row(
+                    ui,
+                    "Network Folder Path",
+                    &format!("\\\\{}\\{}\\", pc, self.cfg.smb_share),
+                );
+                copy_row(ui, "SMB User Name", &self.cfg.smb_user);
+                copy_row(ui, "SMB Password", &smb_pass);
+                copy_row(ui, "FTP Hostname or IP Address", &ip);
+                copy_row(ui, "FTP Port Number", &self.cfg.ftp_port.to_string());
+                copy_row(ui, "FTP Directory", "/");
+                copy_row(ui, "FTP User Name", &self.cfg.ftp_user);
+                copy_row(ui, "FTP Password", &ftp_pass);
+                ui.label("若使用 FTP，請在影印機開啟被動模式（說明中的 Use PASV mode）。");
+            }
+            Brand::Fuji => {
+                ui.heading("Fuji 影印機要填的資料");
+                ui.label("依據 FUJIFILM Apeos 使用說明：SMB、FTP，以及支援的機型可使用 SFTP。ApeosPort-V 僅 SMB 與 FTP。");
+                ui.label("說明中的欄位名稱：Server、Share Name、Port Number、Save Location、User Name、Password。");
+                copy_row(ui, "電腦名稱", &pc);
+                copy_row(ui, "電腦 IP / Server", &ip);
+                copy_row(ui, "SMB Share Name", &self.cfg.smb_share);
+                copy_row(ui, "SMB Port Number", "445");
+                copy_row(ui, "SMB User Name", &format!("{}\\{}", pc, self.cfg.smb_user));
+                copy_row(ui, "SMB Password", &smb_pass);
+                copy_row(ui, "SFTP Port Number", &self.cfg.sftp_port.to_string());
+                copy_row(ui, "SFTP Save Location", "/");
+                copy_row(ui, "SFTP User Name", &self.cfg.sftp_user);
+                copy_row(ui, "SFTP Password", &sftp_pass);
+                copy_row(ui, "FTP Port Number", &self.cfg.ftp_port.to_string());
+                copy_row(ui, "FTP Save Location", "/");
+                copy_row(ui, "FTP User Name", &self.cfg.ftp_user);
+                copy_row(ui, "FTP Password", &ftp_pass);
+            }
+        }
+        if smb_pass.is_empty() {
+            ui.colored_label(
+                Color32::from_rgb(140, 80, 20),
+                "尚未設定 SMB 密碼。請先到「接收設定」建立共用。",
+            );
+        }
+    }
+
+    fn ui_help(&mut self, ui: &mut egui::Ui) {
+        ui.heading("使用說明");
+        ui.label("1. 選擇掃描資料夾。");
+        ui.label("2. 在「接收設定」建立 SMB 共用。這是主要方式。");
+        ui.label("3. 到各廠牌設定頁，把資料填進影印機通訊錄。");
+        ui.label("4. 掃描完成且檔案傳完後，清單會自動出現新檔。");
+        ui.label("5. FTP 預設關閉，因為沒有加密。");
+        ui.label("6. 刪除的檔案會進入資源回收筒。");
+        ui.label("詳細步驟請看壓縮檔裡的「使用說明.txt」。");
+    }
+}
+
+fn copy_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(format!("{label}："));
+        ui.monospace(if value.is_empty() { "（尚未設定）" } else { value });
+        if ui.button("複製").clicked() {
+            ui.output_mut(|o| o.copied_text = value.to_string());
+            if let Ok(mut clip) = arboard::Clipboard::new() {
+                let _ = clip.set_text(value.to_string());
+            }
+        }
+    });
+}
+
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "noto_tc".into(),
+        egui::FontData::from_static(include_bytes!("../assets/NotoSansTC-Regular.otf")).into(),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "noto_tc".into());
+    fonts
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .insert(0, "noto_tc".into());
+    ctx.set_fonts(fonts);
+}
+
+fn create_tray() -> Option<tray_icon::TrayIcon> {
+    let menu = tray_icon::menu::Menu::new();
+    let show = tray_icon::menu::MenuItem::with_id("show", "顯示 StF", true, None);
+    let quit = tray_icon::menu::MenuItem::with_id("quit", "結束", true, None);
+    let _ = menu.append(&show);
+    let _ = menu.append(&quit);
+    let icon = tray_icon::Icon::from_rgba(icon_rgba(), 16, 16).ok()?;
+    tray_icon::TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip("StF 掃描到資料夾")
+        .with_icon(icon)
+        .build()
+        .ok()
+}
+
+fn icon_rgba() -> Vec<u8> {
+    let mut px = vec![0u8; 16 * 16 * 4];
+    for y in 0..16 {
+        for x in 0..16 {
+            let i = (y * 16 + x) * 4;
+            px[i] = 30;
+            px[i + 1] = 90;
+            px[i + 2] = 150;
+            px[i + 3] = 255;
+        }
+    }
+    px
+}
+
+pub fn run_gui(cfg: AppConfig) -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1180.0, 760.0])
+            .with_title("StF 掃描到資料夾"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "StF 掃描到資料夾",
+        options,
+        Box::new(|cc| Ok(Box::new(StfApp::new(cc, cfg)))),
+    )
+}

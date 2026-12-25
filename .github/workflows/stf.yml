@@ -1,0 +1,94 @@
+name: stf
+
+on:
+  push:
+    paths:
+      - "stf/**"
+      - ".github/workflows/stf.yml"
+  pull_request:
+    paths:
+      - "stf/**"
+      - ".github/workflows/stf.yml"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: stf
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 3
+
+      - uses: dtolnay/rust-toolchain@stable
+        timeout-minutes: 5
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Unit and receive tests
+        timeout-minutes: 12
+        run: cargo test --locked -- --test-threads=1
+
+      - name: Release build
+        timeout-minutes: 12
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+
+      - name: Package portable zip
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = Join-Path (Get-Location) 'dist\StF'
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          Copy-Item -LiteralPath 'target\x86_64-pc-windows-msvc\release\StF.exe' -Destination (Join-Path $dist 'StF.exe')
+          Copy-Item -LiteralPath '使用說明.txt' -Destination (Join-Path $dist '使用說明.txt')
+          Copy-Item -LiteralPath 'licenses' -Destination (Join-Path $dist 'licenses') -Recurse
+          Set-Content -LiteralPath (Join-Path $dist 'portable.txt') -Value 'portable' -Encoding ASCII
+          $zip = Join-Path (Get-Location) 'dist\StF-windows-x64.zip'
+          if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+          Compress-Archive -Path $dist -DestinationPath $zip
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $zip).Length
+          Set-Content -LiteralPath 'dist\SHA256.txt' -Value "$hash  StF-windows-x64.zip" -Encoding ASCII
+          Write-Host "ZIP_SIZE $size"
+          Write-Host "ZIP_SHA256 $hash"
+
+      - name: End-to-end receive and SMB checks
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --disable-pip-version-check paramiko | Out-Host
+          $env:STF_EXE = (Resolve-Path 'dist\StF\StF.exe').Path
+          pwsh -File .\ci\e2e.ps1
+
+      - name: Start exe and capture screenshots
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:STF_EXE = (Resolve-Path 'dist\StF\StF.exe').Path
+          $env:STF_SHOT_DIR = (Join-Path (Get-Location) 'dist\screenshots')
+          pwsh -File .\ci\screenshots.ps1
+          Get-ChildItem -LiteralPath $env:STF_SHOT_DIR | ForEach-Object {
+            if ($_.Length -lt 1000) { throw "screenshot too small: $($_.Name)" }
+          }
+
+      - name: Upload zip
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: StF-windows-x64
+          path: |
+            stf/dist/StF-windows-x64.zip
+            stf/dist/SHA256.txt
+          if-no-files-found: error
+
+      - name: Upload screenshots
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: StF-screenshots
+          path: stf/dist/screenshots
+          if-no-files-found: error

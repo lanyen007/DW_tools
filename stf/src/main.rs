@@ -180,11 +180,12 @@ fn main() {
     }
     let start_hidden = args.iter().any(|a| a == "--from-startup")
         && env::var("STF_CI_SCREENSHOTS").is_err();
-    if let Err(e) = gui::run_gui(cfg, start_hidden, instance) {
+    if let Err(e) = gui::run_gui(cfg, start_hidden, &instance) {
         let message = format!(
             "無法開啟 StF 視窗。這台電腦沒有可用的顯示方式，已試過硬體繪圖、軟體繪圖和舊式 OpenGL。\n\n{e}"
         );
         show_error(&message);
+        drop(instance);
         attach_console();
         eprintln!("{message}");
         std::process::exit(1);

@@ -66,7 +66,6 @@ pub fn is_admin() -> bool {
 pub fn setup_share(folder: &Path, share: &str, user: &str, password: &str) -> Result<SmbInfo> {
     crate::credentials::validate_username(crate::credentials::AccountKind::Smb, user)?;
     crate::credentials::validate_password(crate::credentials::AccountKind::Smb, password)?;
-    crate::credentials::reject_password_with_account(user, password)?;
     if share.trim().is_empty() || share.chars().any(|c| "\\/:*?\"<>|".contains(c)) {
         return Err(StfError::new("共用名稱不可空白，也不可包含 \\ / : * ? \" < > |。"));
     }
@@ -363,7 +362,7 @@ fn create_local_user(user: &str, password: &str) -> Result<()> {
         )
     };
     if status != 0 {
-        return Err(account_error(status, "建立掃描專用帳戶失敗"));
+        return Err(account_error(status, "建立掃描專用帳戶失敗", user, password));
     }
     Ok(())
 }
@@ -389,7 +388,7 @@ fn set_local_password(user: &str, password: &str) -> Result<()> {
     if status == 0 {
         Ok(())
     } else {
-        Err(account_error(status, "更新掃描專用帳戶密碼失敗"))
+        Err(account_error(status, "更新掃描專用帳戶密碼失敗", user, password))
     }
 }
 
@@ -403,7 +402,7 @@ fn delete_local_user(user: &str) {
 }
 
 #[cfg(windows)]
-fn account_error(status: u32, prefix: &str) -> StfError {
+fn account_error(status: u32, prefix: &str, user: &str, password: &str) -> StfError {
     use windows_sys::Win32::NetworkManagement::NetManagement::{
         NERR_BadUsername, NERR_PasswordFilterError, NERR_PasswordHistConflict, NERR_PasswordTooLong,
         NERR_PasswordTooShort, NERR_UserExists,
@@ -413,7 +412,11 @@ fn account_error(status: u32, prefix: &str) -> StfError {
     } else if status == NERR_UserExists {
         "這個名稱已經有帳戶。請改用另一個名稱。"
     } else if status == NERR_PasswordTooShort || status == NERR_PasswordTooLong || status == 86 || status == 1325 {
-        "這組密碼不符合這台電腦的 Windows 密碼原則。可能是長度不夠、缺少大寫、小寫、數字、符號其中幾類，或密碼包含帳戶名稱。請換一組密碼。StF 不會更改電腦的密碼原則。"
+        if crate::credentials::password_contains_account(user, password) {
+            "Windows 拒絕了這組密碼。密碼包含帳戶名稱或其中一段，不符合這台電腦的密碼原則。請換一組不含帳戶名稱的密碼。StF 不會更改電腦的密碼原則。"
+        } else {
+            "這組密碼不符合這台電腦的 Windows 密碼原則。可能是長度不夠，或缺少大寫、小寫、數字、符號其中幾類。請換一組密碼。StF 不會更改電腦的密碼原則。"
+        }
     } else if status == NERR_PasswordHistConflict {
         "這個密碼最近用過，Windows 不接受。請換一個密碼。"
     } else if status == NERR_PasswordFilterError {

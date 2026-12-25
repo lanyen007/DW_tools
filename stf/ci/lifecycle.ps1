@@ -33,7 +33,26 @@ function Wait-Window($proc, [int]$Seconds) {
   while ((Get-Date) -lt $deadline) {
     $proc.Refresh()
     if ($proc.HasExited) { return $false }
-    if ($proc.MainWindowHandle -ne 0) { return $true }
+    $ready = Join-Path $data 'gui-ready.txt'
+    if ((Test-Path -LiteralPath $ready) -and $proc.MainWindowHandle -ne 0) {
+      Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class StFClass {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder name, int max);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+}
+"@
+      $class = New-Object System.Text.StringBuilder 64
+      [void][StFClass]::GetClassName($proc.MainWindowHandle, $class, $class.Capacity)
+      if ($class.ToString() -eq '#32770') { throw 'first window is a message box, not StF' }
+      $rect = New-Object StFClass+RECT
+      [void][StFClass]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)
+      if (($rect.Right - $rect.Left) -lt 400 -or ($rect.Bottom - $rect.Top) -lt 300) { throw 'StF window is too small' }
+      return $true
+    }
     Start-Sleep -Milliseconds 250
   }
   return $false

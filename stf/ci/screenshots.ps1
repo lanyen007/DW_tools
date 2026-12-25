@@ -15,20 +15,26 @@ using System.Runtime.InteropServices;
 public class StFCap {
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int max);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
   public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 }
 "@
 
-function Save-Window([System.Diagnostics.Process]$Proc, [string]$Path) {
+function Save-Window([System.Diagnostics.Process]$Proc, [string]$Path, [string]$DataDir) {
+  $ready = Join-Path $DataDir 'gui-ready.txt'
   $deadline = (Get-Date).AddSeconds(25)
   while ((Get-Date) -lt $deadline) {
     $Proc.Refresh()
     if ($Proc.HasExited) { throw "StF exited before screenshot $Path" }
-    if ($Proc.MainWindowHandle -ne [IntPtr]::Zero) { break }
+    if ((Test-Path -LiteralPath $ready) -and $Proc.MainWindowHandle -ne [IntPtr]::Zero) { break }
     Start-Sleep -Milliseconds 250
   }
+  if (-not (Test-Path -LiteralPath $ready)) { throw "StF did not finish its first update for $Path" }
   if ($Proc.MainWindowHandle -eq [IntPtr]::Zero) { throw "StF window missing for $Path" }
+  $class = New-Object System.Text.StringBuilder 64
+  [void][StFCap]::GetClassName($Proc.MainWindowHandle, $class, $class.Capacity)
+  if ($class.ToString() -eq '#32770') { throw "screenshot $Path captured a message box, not the StF window" }
   Start-Sleep -Seconds 2
   $Proc.Refresh()
   $hwnd = $Proc.MainWindowHandle
@@ -37,6 +43,7 @@ function Save-Window([System.Diagnostics.Process]$Proc, [string]$Path) {
   if (-not [StFCap]::GetWindowRect($hwnd, [ref]$rect)) { throw "GetWindowRect failed for $Path" }
   $w = [Math]::Max(1, $rect.Right - $rect.Left)
   $h = [Math]::Max(1, $rect.Bottom - $rect.Top)
+  if ($w -lt 400 -or $h -lt 300) { throw "screenshot $Path window is too small: ${w}x${h}" }
   $bmp = New-Object System.Drawing.Bitmap $w, $h
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $hdc = $g.GetHdc()
@@ -66,7 +73,7 @@ function Capture-Page([string]$Name, [string]$Page, [string]$Theme, [string]$Win
   if ($Scale) { $psi.Environment['STF_UI_SCALE'] = $Scale }
   $proc = [System.Diagnostics.Process]::Start($psi)
   try {
-    Save-Window $proc (Join-Path $out $Name)
+    Save-Window $proc (Join-Path $out $Name) $shotData
   } finally {
     if (-not $proc.HasExited) { $proc.Kill(); $proc.WaitForExit(5000) | Out-Null }
   }
@@ -94,7 +101,7 @@ $psi2.Environment['STF_SHOT_HOLD'] = '1'
 $psi2.Environment['STF_UI_PAGE'] = 'receive'
 $p2 = [System.Diagnostics.Process]::Start($psi2)
 try {
-  Save-Window $p2 (Join-Path $out '07-receive-reuse.png')
+  Save-Window $p2 (Join-Path $out '07-receive-reuse.png') $reuseData
 } finally {
   if (-not $p2.HasExited) { $p2.Kill(); $p2.WaitForExit(5000) | Out-Null }
   cmd /c "net share SCAN /delete /y" | Out-Null
@@ -116,4 +123,10 @@ $font = New-Object System.Drawing.Font 'Microsoft JhengHei', 22
 $g.DrawString('StF 掃描到資料夾', $font, [System.Drawing.Brushes]::Black, 20, 35)
 $bmp.Save($fontCheck, [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose(); $bmp.Dispose(); $font.Dispose()
+$hashes = @{}
+Get-ChildItem -LiteralPath $out -Filter '*.png' | Where-Object { $_.Name -ne '04-chinese-font.png' } | ForEach-Object {
+  $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+  if ($hashes.ContainsKey($hash)) { throw "screenshot $($_.Name) is identical to $($hashes[$hash])" }
+  $hashes[$hash] = $_.Name
+}
 Write-Host 'SCREENSHOTS_OK'

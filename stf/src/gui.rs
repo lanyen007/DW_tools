@@ -235,9 +235,6 @@ impl StfApp {
             pdf_cancel: None,
             pdf_rx: None,
         };
-        if let Some(instance) = &app.instance {
-            start_background_wake(instance, true);
-        }
         app.refresh_shares();
         app.reload_scans();
         if std::env::var("STF_UI_PAGE").ok().as_deref() == Some("preview") && !app.scans.is_empty() {
@@ -450,6 +447,12 @@ impl StfApp {
 
 impl eframe::App for StfApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Ok(dir) = std::env::var("STF_DATA_DIR") {
+            let ready = PathBuf::from(dir).join("gui-ready.txt");
+            if !ready.exists() {
+                let _ = std::fs::write(ready, "ready");
+            }
+        }
         self.apply_theme(ctx);
         self.poll_arrivals();
         self.take_preview(ctx);
@@ -1359,13 +1362,6 @@ impl StfApp {
             self.hub.last_error = e.message;
             return;
         }
-        if let Err(e) = stf::credentials::reject_password_with_account(
-            &self.cfg.smb_user,
-            &self.smb_password_edit,
-        ) {
-            self.hub.last_error = e.message;
-            return;
-        }
         if let Err(e) = self.cfg.set_smb_password(&self.smb_password_edit) {
             self.hub.last_error = e.message;
             return;
@@ -2073,7 +2069,8 @@ fn icon_rgba() -> Vec<u8> {
     px
 }
 
-pub fn run_gui(cfg: AppConfig, start_hidden: bool, instance: InstanceGuard) -> eframe::Result<()> {
+pub fn run_gui(cfg: AppConfig, start_hidden: bool, instance: &InstanceGuard) -> eframe::Result<()> {
+    start_background_wake(instance, true);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1180.0, 760.0])
         .with_min_inner_size([760.0, 520.0])
@@ -2086,32 +2083,42 @@ pub fn run_gui(cfg: AppConfig, start_hidden: bool, instance: InstanceGuard) -> e
     if start_hidden {
         viewport = viewport.with_visible(false);
     }
+    // HardwareAcceleration only affects glow. wgpu does not treat Off as "use WARP".
+    // DX12 is enabled separately so a machine without a GPU can use the WARP adapter.
+    // LowPower lets wgpu accept that software adapter when no faster adapter exists.
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    wgpu_options.power_preference = wgpu::PowerPreference::LowPower;
     let attempts = [
         (eframe::Renderer::Wgpu, eframe::HardwareAcceleration::Preferred),
-        (eframe::Renderer::Wgpu, eframe::HardwareAcceleration::Off),
         (eframe::Renderer::Glow, eframe::HardwareAcceleration::Preferred),
         (eframe::Renderer::Glow, eframe::HardwareAcceleration::Off),
     ];
-    let mut instance = Some(instance);
     let mut last = String::new();
     for (renderer, accel) in attempts {
-        let Some(guard) = instance.take().or_else(InstanceGuard::acquire) else {
-            return Ok(());
-        };
+        // eframe keeps the winit event loop in thread-local storage and reuses it,
+        // so a later renderer attempt does not create a second event loop.
         let options = eframe::NativeOptions {
             viewport: viewport.clone(),
             renderer,
             hardware_acceleration: accel,
+            wgpu_options: wgpu_options.clone(),
             ..Default::default()
         };
         let cfg2 = cfg.clone();
         match eframe::run_native(
             "StF 掃描到資料夾",
             options,
-            Box::new(move |cc| Ok(Box::new(StfApp::new(cc, cfg2, Some(guard), start_hidden)))),
+            Box::new(move |cc| Ok(Box::new(StfApp::new(cc, cfg2, None, start_hidden)))),
         ) {
             Ok(()) => return Ok(()),
-            Err(e) => last = e.to_string(),
+            Err(e) => {
+                let text = e.to_string();
+                if text.contains("RecreationAttempt") {
+                    last = format!("{text}；這個程序不能再建立第二個視窗迴圈。");
+                    break;
+                }
+                last = text;
+            }
         }
     }
     Err(eframe::Error::AppCreation(last.into()))

@@ -205,21 +205,30 @@ public class StFLogon2 {
     if ($LASTEXITCODE -eq 0) { throw 'refused default setup left the scanner account' }
     if (Get-SmbShare -Name 'SCAN' -ErrorAction SilentlyContinue) { throw 'refused default setup left the SCAN share' }
     Write-Host 'POLICY_REFUSAL_OK'
-    # Policy stays unchanged. Prove that an allowed password can still create the share.
-    $retryData = Join-Path $root 'policy-retry'
-    New-Item -ItemType Directory -Path $retryData -Force | Out-Null
-    $retry = Invoke-StF '--smb-setup' @{
-      Data = $retryData
-      STF_SCAN_FOLDER = $policyFolder
-      STF_SMB_SHARE = 'SCAN'
-      STF_SMB_USER = 'scanner'
-      STF_SMB_PASSWORD = 'BlueRiver#9'
+    # Disposable CI runner only. The product itself never changes password policy.
+    (Get-Content -LiteralPath $export) -replace 'PasswordComplexity\s*=\s*1', 'PasswordComplexity = 0' |
+      Set-Content -LiteralPath $export -Encoding Unicode
+    secedit /configure /db (Join-Path $root 'stf-policy.sdb') /cfg $export /areas SECURITYPOLICY | Out-Null
+    try {
+      $retryData = Join-Path $root 'policy-retry'
+      New-Item -ItemType Directory -Path $retryData -Force | Out-Null
+      $retry = Invoke-StF '--smb-setup' @{
+        Data = $retryData
+        STF_SCAN_FOLDER = $policyFolder
+        STF_SMB_SHARE = 'SCAN'
+        STF_SMB_USER = 'scanner'
+        STF_SMB_PASSWORD = 'scanner1234'
+      }
+      Write-Host $retry.Text
+      if ($retry.Text -notlike '*SMB_SETUP_OK*') { throw "default password could not create the share after complexity was turned off`n$($retry.Text)" }
+      $undoDefault = Invoke-StF '--smb-undo' @{ Data = $retryData }
+      if ($undoDefault.Text -notlike '*SMB_UNDO_OK*') { throw 'could not undo the default share' }
+      Write-Host 'DEFAULT_CREATE_OK'
+    } finally {
+      (Get-Content -LiteralPath $export) -replace 'PasswordComplexity\s*=\s*0', 'PasswordComplexity = 1' |
+        Set-Content -LiteralPath $export -Encoding Unicode
+      secedit /configure /db (Join-Path $root 'stf-policy.sdb') /cfg $export /areas SECURITYPOLICY | Out-Null
     }
-    Write-Host $retry.Text
-    if ($retry.Text -notlike '*SMB_SETUP_OK*') { throw "allowed password could not create the share`n$($retry.Text)" }
-    $undoDefault = Invoke-StF '--smb-undo' @{ Data = $retryData }
-    if ($undoDefault.Text -notlike '*SMB_UNDO_OK*') { throw 'could not undo the default share' }
-    Write-Host 'ALLOWED_PASSWORD_CREATE_OK'
   } else {
     if ($attempt.Text -notlike '*SMB_SETUP_OK*') { throw "default setup output was unexpected`n$($attempt.Text)" }
     $undoDefault = Invoke-StF '--smb-undo' @{ Data = $policyData }

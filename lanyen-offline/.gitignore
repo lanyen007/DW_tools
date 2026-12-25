@@ -1,0 +1,6 @@
+/target/
+/data/drivers/packages/
+/data/tools/
+/data/scripts/*.exe
+*.log
+manifest.json

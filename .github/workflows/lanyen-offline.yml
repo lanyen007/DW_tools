@@ -1,0 +1,383 @@
+name: lanyen-offline
+
+on:
+  push:
+    paths:
+      - "lanyen-offline/**"
+      - ".github/workflows/lanyen-offline.yml"
+  pull_request:
+    paths:
+      - "lanyen-offline/**"
+      - ".github/workflows/lanyen-offline.yml"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: lanyen-offline
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 3
+
+      - uses: dtolnay/rust-toolchain@stable
+        timeout-minutes: 5
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Unit tests
+        timeout-minutes: 8
+        run: cargo test --locked
+
+      - name: Release build (static CRT)
+        timeout-minutes: 8
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+
+      - name: Chinese output and path checks
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path (Get-Location) 'target\x86_64-pc-windows-msvc\release\lanyen-offline.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "missing exe" }
+          $root = Join-Path $env:RUNNER_TEMP '測試 路徑\lanyen 離線'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          Copy-Item -LiteralPath $exe -Destination (Join-Path $root 'lanyen-offline.exe')
+          $run = Join-Path $root 'lanyen-offline.exe'
+
+          $menu = & $run --print-menu | Out-String
+          foreach ($need in @('自動驅動安裝','安裝 Ricoh 傳真驅動','影印機安裝／驅動程式','掃描到電腦','重灌後常用軟體','使用者代碼','準備／更新離線資料')) {
+            if ($menu -notlike "*$need*") { throw "menu missing: $need`n$menu" }
+          }
+          if ($menu -match '雲端安裝') { throw "offline menu still says 雲端安裝" }
+
+          $self = & $run --self-test | Out-String
+          if ($self -notlike '*SELFTEST_OK*') { throw "self-test failed`n$self" }
+          if ($self -notlike '*自動驅動安裝*') { throw "self-test Chinese missing" }
+
+          $empty = & $run --ci-missing | Out-String
+          if ($empty -notlike '*MISSING_OK*') { throw "empty data check failed`n$empty" }
+          if ($empty -notlike '*找不到檔案*') { throw "missing-file message not Chinese" }
+
+          & $run --prepare-catalogs | Out-String | Write-Host
+          if (-not (Test-Path -LiteralPath (Join-Path $root 'data\drivers\catalogs\cloud.json'))) {
+            throw 'prepared catalogs missing'
+          }
+          $prepared = & $run --self-test | Out-String
+          if ($prepared -notlike '*SELFTEST_OK*') { throw "prepared self-test failed" }
+
+      - name: Runner-safe FTP, SMB, port checks
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exeDir = Join-Path $env:RUNNER_TEMP '測試 路徑\lanyen 離線'
+
+          $portName = 'IP_127.0.0.1'
+          $printer = 'lanyen-ci-test-queue'
+          try {
+            if (-not (Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue)) {
+              Add-PrinterPort -Name $portName -PrinterHostAddress '127.0.0.1' -ErrorAction Stop
+            }
+            $driver = (Get-PrinterDriver | Where-Object { $_.Name -eq 'Microsoft Print To PDF' } | Select-Object -First 1).Name
+            if (-not $driver) { $driver = (Get-PrinterDriver | Select-Object -First 1).Name }
+            if (-not $driver) { throw 'no printer driver on runner' }
+            if (Get-Printer -Name $printer -ErrorAction SilentlyContinue) {
+              Remove-Printer -Name $printer -ErrorAction SilentlyContinue
+            }
+            Add-Printer -Name $printer -DriverName $driver -PortName $portName -ErrorAction Stop
+            $got = Get-Printer -Name $printer -ErrorAction Stop
+            if ($got.PortName -ne $portName) { throw 'queue port mismatch' }
+            Write-Host "QUEUE_OK $driver"
+          } finally {
+            Remove-Printer -Name $printer -ErrorAction SilentlyContinue
+          }
+
+          $share = 'lanyenci'
+          $folder = Join-Path $env:RUNNER_TEMP 'lanyen-smb-scan'
+          New-Item -ItemType Directory -Path $folder -Force | Out-Null
+          $env:LANYEN_SMB_ROOT = $folder
+          $env:LANYEN_SMB_SHARE = $share
+          try {
+            $smbOut = & (Join-Path $exeDir 'lanyen-offline.exe') --smb-ci | Out-String
+            Write-Host $smbOut
+            if ($smbOut -notlike '*SMB_CI_OK*') { throw "SMB CI failed`n$smbOut" }
+            $listed = Get-SmbShare -Name $share -ErrorAction Stop
+            if ($listed.Path -ne $folder) { throw "SMB share path mismatch: $($listed.Path)" }
+            Write-Host 'SMB_OK'
+          } finally {
+            cmd /c "net share $share /delete /y" | Out-Null
+          }
+
+          $ftpRoot = Join-Path $env:RUNNER_TEMP 'lanyen-ftp-root'
+          New-Item -ItemType Directory -Path $ftpRoot -Force | Out-Null
+          $stopFile = Join-Path ([IO.Path]::GetTempPath()) 'lanyen-ftp-ci.stop'
+          if (Test-Path -LiteralPath $stopFile) { Remove-Item -LiteralPath $stopFile -Force }
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = Join-Path $exeDir 'lanyen-offline.exe'
+          $psi.Arguments = '--ftp-ci'
+          $psi.WorkingDirectory = $exeDir
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardOutput = $true
+          $psi.Environment['LANYEN_FTP_ROOT'] = $ftpRoot
+          $psi.Environment['LANYEN_FTP_PORT'] = '2121'
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $ready = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            try {
+              $probe = New-Object System.Net.Sockets.TcpClient
+              $probe.Connect('127.0.0.1', 2121)
+              $probe.Close()
+              $ready = $true
+              break
+            } catch {}
+          }
+          if (-not $ready) { throw 'FTP server did not start on 2121' }
+          $client = New-Object System.Net.Sockets.TcpClient
+          $client.Connect('127.0.0.1', 2121)
+          $stream = $client.GetStream()
+          $reader = New-Object IO.StreamReader($stream)
+          $writer = New-Object IO.StreamWriter($stream)
+          $writer.NewLine = "`r`n"
+          $writer.AutoFlush = $true
+          $banner = $reader.ReadLine()
+          Write-Host "FTP_BANNER $banner"
+          if ($banner -notlike '220*') { throw "FTP banner failed: $banner" }
+          $writer.WriteLine('USER scanner')
+          [void]$reader.ReadLine()
+          $writer.WriteLine('PASS scanner1234')
+          $login = $reader.ReadLine()
+          Write-Host "FTP_LOGIN $login"
+          if ($login -notlike '230*') { throw "FTP login failed: $login" }
+          $writer.WriteLine('PASV')
+          $pasv = $reader.ReadLine()
+          Write-Host "FTP_PASV $pasv"
+          if ($pasv -notmatch '\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\)') { throw "PASV failed: $pasv" }
+          $dataPort = ([int]$Matches[5] * 256) + [int]$Matches[6]
+          $writer.WriteLine('STOR ci-scan.txt')
+          $stor = $reader.ReadLine()
+          if ($stor -notlike '150*') { throw "STOR not accepted: $stor" }
+          $data = New-Object System.Net.Sockets.TcpClient
+          $data.Connect('127.0.0.1', $dataPort)
+          $bytes = [Text.Encoding]::ASCII.GetBytes('scan-ok')
+          $data.GetStream().Write($bytes, 0, $bytes.Length)
+          $data.Close()
+          $done = $reader.ReadLine()
+          Write-Host "FTP_STOR $done"
+          if ($done -notlike '226*') { throw "STOR failed: $done" }
+          $writer.WriteLine('QUIT')
+          $client.Close()
+          $saved = Join-Path $ftpRoot 'ci-scan.txt'
+          if (-not (Test-Path -LiteralPath $saved)) { throw 'FTP did not save the uploaded file' }
+          if ((Get-Content -LiteralPath $saved -Raw) -notlike '*scan-ok*') { throw 'FTP file content mismatch' }
+          Set-Content -LiteralPath $stopFile -Value 'stop' -Encoding ASCII
+          if (-not $p.WaitForExit(8000)) { $p.Kill() }
+          Write-Host 'FTP_OK'
+
+      - name: Driver staging dry check
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $logDir = Join-Path $env:RUNNER_TEMP 'lanyen-ci-logs'
+          New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+          $diag = Join-Path $logDir 'driver-diag.txt'
+          function Write-Diag([string]$msg) {
+            $line = "$(Get-Date -Format o) $msg"
+            Add-Content -LiteralPath $diag -Value $line -Encoding UTF8
+            Write-Host $line
+          }
+          function Dump-Windows {
+            try {
+              Add-Type -TypeDefinition @"
+          using System;
+          using System.Text;
+          using System.Runtime.InteropServices;
+          public static class LanyenWinEnum {
+            public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+            [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+          }
+          "@ -ErrorAction SilentlyContinue
+              $titles = New-Object System.Collections.Generic.List[string]
+              $cb = [LanyenWinEnum+EnumProc]{
+                param($h, $l)
+                if ([LanyenWinEnum]::IsWindowVisible($h)) {
+                  $sb = New-Object System.Text.StringBuilder 512
+                  [void][LanyenWinEnum]::GetWindowText($h, $sb, $sb.Capacity)
+                  $t = $sb.ToString()
+                  if ($t) { $titles.Add($t) }
+                }
+                return $true
+              }
+              [void][LanyenWinEnum]::EnumWindows($cb, [IntPtr]::Zero)
+              Write-Diag ("WINDOWS " + (($titles | Select-Object -Unique) -join ' | '))
+            } catch {
+              Write-Diag "WINDOWS_ENUM_FAILED $($_.Exception.Message)"
+            }
+          }
+
+          Write-Diag 'STEP download'
+          $url = 'https://github.com/lanyen007/FLGPQT/releases/download/drivers-sharp-snmp-20261109/SHARP_T1_AR-M236_02.00.00.00.zip'
+          $sha = 'dba3ea23bbd3966a0e8cf4ab51ba635049f1ac7f73bb4e464398fa6d54495f03'
+          $zip = Join-Path $env:RUNNER_TEMP 'SHARP_T1_AR-M236_02.00.00.00.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 60
+          $got = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $sha) { throw "SHA256 mismatch $got" }
+          Write-Diag "SHA_OK $got"
+
+          $dest = Join-Path $env:RUNNER_TEMP 'sharp-t1'
+          if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          $inf = Get-ChildItem -Path $dest -Filter *.inf -Recurse | Select-Object -First 1
+          if (-not $inf) { throw 'INF not found in Sharp package' }
+          $cat = Get-ChildItem -Path $dest -Filter *.cat -Recurse | Select-Object -First 1
+          Write-Diag "INF $($inf.FullName)"
+          Write-Diag "CAT $($cat.FullName)"
+
+          $sig = Get-AuthenticodeSignature -LiteralPath $cat.FullName
+          Write-Diag "AUTHENTICODE status=$($sig.Status) statusMessage=$($sig.StatusMessage)"
+          if ($sig.SignerCertificate) {
+            Write-Diag "SIGNER subject=$($sig.SignerCertificate.Subject)"
+            Write-Diag "SIGNER issuer=$($sig.SignerCertificate.Issuer)"
+            Write-Diag "SIGNER notAfter=$($sig.SignerCertificate.NotAfter.ToString('o')) thumb=$($sig.SignerCertificate.Thumbprint)"
+          } else {
+            Write-Diag 'SIGNER missing'
+          }
+          if ($sig.TimeStamperCertificate) {
+            Write-Diag "TIMESTAMP subject=$($sig.TimeStamperCertificate.Subject) notAfter=$($sig.TimeStamperCertificate.NotAfter.ToString('o'))"
+          } else {
+            Write-Diag 'TIMESTAMP missing'
+          }
+
+          $setup = 'C:\Windows\INF\setupapi.dev.log'
+          $setupBefore = if (Test-Path -LiteralPath $setup) { (Get-Item -LiteralPath $setup).Length } else { 0 }
+          Write-Diag "SETUPAPI_BYTES_BEFORE $setupBefore"
+          Dump-Windows
+
+          # Throwaway CI runner only. The Sharp catalog is Authenticode-valid, but the
+          # publisher is not pre-trusted, so pnputil waits on the Windows Security dialog.
+          # Do not do this on a customer PC. Do not add the certificate to Root.
+          if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate) {
+            throw "catalog signature is not Valid: $($sig.Status) $($sig.StatusMessage)"
+          }
+          $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'LocalMachine')
+          $store.Open('ReadWrite')
+          $store.Add($sig.SignerCertificate)
+          $store.Close()
+          Write-Diag "CI_ONLY trusted publisher thumb=$($sig.SignerCertificate.Thumbprint)"
+
+          $outFile = Join-Path $logDir 'pnputil-out.txt'
+          $errFile = Join-Path $logDir 'pnputil-err.txt'
+          Write-Diag 'STEP pnputil start'
+          $proc = Start-Process -FilePath "$env:windir\System32\pnputil.exe" -ArgumentList @('/add-driver', $inf.FullName, '/install') -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+          $deadline = (Get-Date).AddSeconds(90)
+          while (-not $proc.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 5
+            $alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+            Write-Diag "PNPUTIL still running pid=$($proc.Id) alive=$([bool]$alive)"
+            Get-Process | Where-Object { $_.ProcessName -match 'pnputil|consent|Credential|smartscreen|dllhost|WerFault' } | ForEach-Object {
+              Write-Diag "PROC $($_.Id) $($_.ProcessName) $($_.MainWindowTitle)"
+            }
+            Dump-Windows
+          }
+
+          if (-not $proc.HasExited) {
+            Write-Diag 'PNPUTIL_TIMEOUT killing'
+            try { $proc.Kill() } catch {}
+            if (Test-Path -LiteralPath $setup) {
+              Copy-Item -LiteralPath $setup -Destination (Join-Path $logDir 'setupapi.dev.log') -Force
+              Get-Content -LiteralPath $setup -Tail 80 | ForEach-Object { Write-Diag "SETUP $_" }
+            }
+            if (Test-Path -LiteralPath $outFile) { Get-Content -LiteralPath $outFile | ForEach-Object { Write-Diag "PNPOUT $_" } }
+            if (Test-Path -LiteralPath $errFile) { Get-Content -LiteralPath $errFile | ForEach-Object { Write-Diag "PNPERR $_" } }
+            $keep = Join-Path $env:GITHUB_WORKSPACE 'lanyen-ci-logs'
+            New-Item -ItemType Directory -Path $keep -Force | Out-Null
+            Copy-Item -Path (Join-Path $logDir '*') -Destination $keep -Force
+            if (Test-Path -LiteralPath $setup) {
+              Copy-Item -LiteralPath $setup -Destination (Join-Path $keep 'setupapi.dev.log') -Force
+            }
+            throw 'pnputil did not finish within 90 seconds; see driver-diag.txt'
+          }
+
+          $proc.WaitForExit()
+          $code = $proc.ExitCode
+          Write-Diag "PNPUTIL_EXIT $code"
+          if (Test-Path -LiteralPath $outFile) { Get-Content -LiteralPath $outFile | ForEach-Object { Write-Diag "PNPOUT $_" } }
+          if (Test-Path -LiteralPath $errFile) { Get-Content -LiteralPath $errFile | ForEach-Object { Write-Diag "PNPERR $_" } }
+          if (Test-Path -LiteralPath $setup) {
+            Copy-Item -LiteralPath $setup -Destination (Join-Path $logDir 'setupapi.dev.log') -Force
+            Get-Content -LiteralPath $setup -Tail 40 | ForEach-Object { Write-Diag "SETUP $_" }
+          }
+          $keep = Join-Path $env:GITHUB_WORKSPACE 'lanyen-ci-logs'
+          New-Item -ItemType Directory -Path $keep -Force | Out-Null
+          Copy-Item -Path (Join-Path $logDir '*') -Destination $keep -Force
+          if (Test-Path -LiteralPath $setup) {
+            Copy-Item -LiteralPath $setup -Destination (Join-Path $keep 'setupapi.dev.log') -Force
+          }
+          if ($code -ne 0) { throw "pnputil staging failed with exit $code" }
+
+          $published = & pnputil.exe /enum-drivers | Out-String
+          Write-Diag $published
+          if ($published -notmatch 'sf0bmenu\.inf' -and $published -notmatch 'SHARP') {
+            # pnputil lists published name oemNN.inf; also check printer driver store after Add-PrinterDriver
+            Write-Diag 'enum-drivers did not show original inf name; continuing to printer driver check'
+          }
+
+          $model = 'SHARP AR-M236 T1'
+          Write-Diag "MODEL $model"
+          Add-PrinterDriver -Name $model -ErrorAction Stop
+          $stored = Get-PrinterDriver -Name $model -ErrorAction Stop
+          Write-Diag "STORE_OK $($stored.Name)"
+
+          $portName = 'IP_127.0.0.2'
+          $queue = 'lanyen-ci-sharp-queue'
+          try {
+            if (-not (Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue)) {
+              Add-PrinterPort -Name $portName -PrinterHostAddress '127.0.0.2' -ErrorAction Stop
+            }
+            Add-Printer -Name $queue -DriverName $model -PortName $portName -ErrorAction Stop
+            $q = Get-Printer -Name $queue -ErrorAction Stop
+            if ($q.DriverName -ne $model) { throw "queue driver mismatch $($q.DriverName)" }
+            Write-Diag "QUEUE_OK $($q.Name) $($q.DriverName)"
+          } finally {
+            Remove-Printer -Name $queue -ErrorAction SilentlyContinue
+            Remove-PrinterDriver -Name $model -ErrorAction SilentlyContinue
+            $enumLines = & pnputil.exe /enum-drivers
+            $current = $null
+            foreach ($line in $enumLines) {
+              if ($line -match 'Published Name:\s+(oem\d+\.inf)') { $current = $Matches[1] }
+              if ($current -and $line -match 'Original Name:\s+sf0bmenu\.inf') {
+                Write-Diag "CLEANUP delete $current"
+                & pnputil.exe /delete-driver $current /uninstall | Out-String | Write-Host
+                $current = $null
+              }
+            }
+          }
+          $keep = Join-Path $env:GITHUB_WORKSPACE 'lanyen-ci-logs'
+          New-Item -ItemType Directory -Path $keep -Force | Out-Null
+          Copy-Item -Path (Join-Path $logDir '*') -Destination $keep -Force
+          if (Test-Path -LiteralPath $setup) {
+            Copy-Item -LiteralPath $setup -Destination (Join-Path $keep 'setupapi.dev.log') -Force
+          }
+          Write-Host 'STAGE_OK'
+
+      - name: Upload failure logs
+        if: failure()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: lanyen-offline-failure-logs
+          path: lanyen-ci-logs
+          if-no-files-found: warn
+
+      - name: Upload exe
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: lanyen-offline-exe
+          path: lanyen-offline/target/x86_64-pc-windows-msvc/release/lanyen-offline.exe
+          if-no-files-found: error

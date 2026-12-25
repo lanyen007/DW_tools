@@ -24,6 +24,7 @@ function Start-Gui([string]$Page, [string]$Arguments = '') {
   $psi.Environment['STF_SCAN_FOLDER'] = $scans
   $psi.Environment['STF_UI_PAGE'] = $Page
   $psi.Environment['STF_START_WAIT_MS'] = '1000'
+  $psi.Environment['STF_CI_TRAY_EVENTS'] = '1'
   return [System.Diagnostics.Process]::Start($psi)
 }
 
@@ -101,6 +102,68 @@ try {
     if ($alive.Count -ne 1) { throw "expected one StF process, found $($alive.Count)" }
     if (-not (Wait-Window $first 10)) { throw 'starting StF again did not bring the existing window back' }
     Write-Host 'SINGLE_INSTANCE_OK'
+
+    Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class StFVisible {
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+}
+"@
+    function Hide-For([int]$Seconds) {
+      $null = $first.CloseMainWindow()
+      Start-Sleep -Seconds $Seconds
+      $first.Refresh()
+      if ($first.HasExited) { throw 'StF exited while hidden' }
+      if ([StFVisible]::IsWindowVisible($first.MainWindowHandle)) { throw 'window stayed visible after close' }
+    }
+    function Assert-Visible([string]$Why) {
+      $deadline = (Get-Date).AddSeconds(8)
+      while ((Get-Date) -lt $deadline) {
+        $first.Refresh()
+        if (-not $first.HasExited -and [StFVisible]::IsWindowVisible($first.MainWindowHandle)) { return }
+        Start-Sleep -Milliseconds 200
+      }
+      throw "window was not visible after $Why"
+    }
+    function Signal-Event([string]$Name) {
+      $ev = [System.Threading.EventWaitHandle]::OpenExisting($Name)
+      [void]$ev.Set()
+      $ev.Dispose()
+    }
+
+    for ($i = 1; $i -le 3; $i++) {
+      Hide-For 11
+      $again = Start-Gui 'main'
+      if (-not $again.WaitForExit(10000)) { $again.Kill(); throw "second start $i did not exit" }
+      Assert-Visible "second start $i"
+    }
+    Write-Host 'RESTORE_SECOND_START_OK'
+
+    Hide-For 11
+    Signal-Event 'Local\StF-TestTray'
+    Assert-Visible 'tray event'
+    Write-Host 'RESTORE_TRAY_EVENT_OK'
+
+    Hide-For 11
+    Signal-Event 'Local\StF-TestMenuShow'
+    Assert-Visible 'menu show event'
+    Write-Host 'RESTORE_MENU_EVENT_OK'
+
+    Hide-For 2
+    $hiddenFile = Join-Path $scans '隱藏時收到.txt'
+    Set-Content -LiteralPath $hiddenFile -Value 'hidden-arrival' -Encoding UTF8
+    $arrival = Join-Path $data 'hidden-arrival.txt'
+    $deadline = (Get-Date).AddSeconds(8)
+    while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $arrival)) { Start-Sleep -Milliseconds 200 }
+    if (-not (Test-Path -LiteralPath $arrival)) { throw 'hidden window did not notice a new scan file' }
+    if ([StFVisible]::IsWindowVisible($first.MainWindowHandle)) { throw 'arrival check brought the window back' }
+    Write-Host 'HIDDEN_ARRIVAL_OK'
+
+    Signal-Event 'Local\StF-TestMenuQuit'
+    if (-not $first.WaitForExit(8000)) { throw 'quit while hidden did not end StF' }
+    Write-Host 'HIDDEN_QUIT_OK'
+    Write-Host 'TRAY_CLICK_NOT_EXERCISED real tray clicks were not sent; tray and menu restore used the same handlers through test events'
   } finally {
     if (-not $second.HasExited) { $second.Kill() }
   }
@@ -127,6 +190,13 @@ $env:STF_USER = 'office.scan'
 $env:STF_PASSWORD = 'OfficeScan#2026Long'
 & $exe --write-test-config | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'could not write startup config' }
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class StFVisibleStartup {
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+}
+"@
 $startup = Start-Gui 'main' '--from-startup'
 try {
   $deadline = (Get-Date).AddSeconds(20)
@@ -156,6 +226,23 @@ public class StFWin {
     if ([StFWin]::IsWindowVisible($startup.MainWindowHandle)) { throw 'start-up launch showed a window' }
   }
   Write-Host 'STARTUP_TRAY_OK'
+  Start-Sleep -Seconds 11
+  $startup.Refresh()
+  if ($startup.HasExited) { throw 'start-up launch exited while hidden' }
+  $wake = Start-Gui 'main'
+  if (-not $wake.WaitForExit(10000)) { $wake.Kill(); throw 'second start did not exit after start-up hide' }
+  $deadline = (Get-Date).AddSeconds(8)
+  $shown = $false
+  while ((Get-Date) -lt $deadline) {
+    $startup.Refresh()
+    if (-not $startup.HasExited -and $startup.MainWindowHandle -ne 0 -and [StFVisible]::IsWindowVisible($startup.MainWindowHandle)) {
+      $shown = $true
+      break
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  if (-not $shown) { throw 'start-up hidden window did not come back' }
+  Write-Host 'STARTUP_RESTORE_OK'
 } finally {
   if (-not $startup.HasExited) { $startup.Kill() }
 }

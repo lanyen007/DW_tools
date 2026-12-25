@@ -11,8 +11,15 @@ use stf::services::ServiceHub;
 use stf::smb;
 use stf::watch::ArrivalTracker;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+static UI_CTX: OnceLock<egui::Context> = OnceLock::new();
+static QUITTING: AtomicBool = AtomicBool::new(false);
+static TRAY_READY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -123,9 +130,20 @@ impl StfApp {
         let fill_ftp = fresh && cfg.ftp_password_blob.is_empty();
         let mut hub = ServiceHub::default();
         hub.apply(&cfg);
-        if start_hidden {
+        let _ = UI_CTX.set(cc.egui_ctx.clone());
+        let tray = if std::env::var("STF_CI_SCREENSHOTS").is_ok() || std::env::var("STF_SHOT_HOLD").is_ok() {
+            None
+        } else {
+            create_tray()
+        };
+        TRAY_READY.store(tray.is_some(), Ordering::SeqCst);
+        install_tray_handlers();
+        if start_hidden && tray.is_some() {
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else if start_hidden {
+            cc.egui_ctx
+                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
         let page = match std::env::var("STF_UI_PAGE").ok().as_deref() {
             Some("receive") => Page::Receive,
@@ -173,11 +191,7 @@ impl StfApp {
             category_edit: String::new(),
             preview_rx: None,
             preview_for: None,
-            tray: if std::env::var("STF_CI_SCREENSHOTS").is_ok() {
-                None
-            } else {
-                create_tray()
-            },
+            tray,
             quitting: false,
             ci_shots: std::env::var("STF_CI_SCREENSHOTS").ok().map(|dir| CiShots {
                 dir: PathBuf::from(dir),
@@ -221,6 +235,9 @@ impl StfApp {
             pdf_cancel: None,
             pdf_rx: None,
         };
+        if let Some(instance) = &app.instance {
+            start_background_wake(instance, true);
+        }
         app.refresh_shares();
         app.reload_scans();
         if std::env::var("STF_UI_PAGE").ok().as_deref() == Some("preview") && !app.scans.is_empty() {
@@ -249,6 +266,12 @@ impl StfApp {
         let ready = self.tracker.poll_ready(&self.cfg.scan_folder);
         if !ready.is_empty() {
             self.status = format!("收到 {} 個新掃描檔", ready.len());
+            if let Ok(dir) = std::env::var("STF_DATA_DIR") {
+                let _ = std::fs::write(
+                    PathBuf::from(dir).join("hidden-arrival.txt"),
+                    format!("{}", ready.len()),
+                );
+            }
             self.reload_scans();
         } else {
             let latest = files::list_scans(&self.cfg.scan_folder, &self.query);
@@ -453,44 +476,25 @@ impl eframe::App for StfApp {
         }
         self.poll_health(ctx);
         ctx.request_repaint_after(Duration::from_millis(400));
+        remember_main_window();
 
-        if let Some(instance) = &self.instance {
-            if instance.take_show_request() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
+        if QUITTING.load(Ordering::SeqCst) {
+            self.quitting = true;
         }
 
         if ctx.input(|i| i.viewport().close_requested())
             && self.cfg.minimize_to_tray
             && !self.quitting
             && self.ci_shots.is_none()
+            && std::env::var("STF_SHOT_HOLD").is_err()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.status = "已縮到系統匣，仍繼續接收掃描。".into();
-        }
-
-        if let Some(tray) = &self.tray {
-            while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
-                if matches!(event, tray_icon::TrayIconEvent::Click { .. }) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-            }
-            let _ = tray;
-        }
-        while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
-            match event.id.0.as_str() {
-                "show" => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                "quit" => {
-                    self.quitting = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                _ => {}
+            if self.tray.is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                self.status = "已縮到系統匣，仍繼續接收掃描。".into();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                self.status = "系統匣圖示無法建立，視窗已最小化。".into();
             }
         }
 
@@ -1876,6 +1880,169 @@ fn install_fonts(ctx: &egui::Context) {
         .insert(0, "noto_tc".into());
     ctx.set_fonts(fonts);
 }
+
+fn remember_main_window() {
+    #[cfg(windows)]
+    unsafe {
+        let title: Vec<u16> = "StF 掃描到資料夾\0".encode_utf16().collect();
+        let hwnd = windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            MAIN_HWND.store(hwnd as isize, Ordering::SeqCst);
+        }
+    }
+}
+
+fn show_main_window() {
+    remember_main_window();
+    #[cfg(windows)]
+    unsafe {
+        let hwnd = MAIN_HWND.load(Ordering::SeqCst) as windows_sys::Win32::Foundation::HWND;
+        if !hwnd.is_null() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                BringWindowToTop, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+            };
+            ShowWindow(hwnd, SW_SHOW);
+            ShowWindow(hwnd, SW_RESTORE);
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        }
+    }
+    if let Some(ctx) = UI_CTX.get() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+}
+
+fn quit_from_tray() {
+    QUITTING.store(true, Ordering::SeqCst);
+    remember_main_window();
+    #[cfg(windows)]
+    unsafe {
+        let hwnd = MAIN_HWND.load(Ordering::SeqCst) as windows_sys::Win32::Foundation::HWND;
+        if !hwnd.is_null() {
+            windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                hwnd,
+                windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+                0,
+                0,
+            );
+        }
+    }
+    if let Some(ctx) = UI_CTX.get() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        ctx.request_repaint();
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(2));
+        std::process::exit(0);
+    });
+}
+
+fn install_tray_handlers() {
+    tray_icon::TrayIconEvent::set_event_handler(Some(|event| {
+        let left_up = matches!(
+            event,
+            tray_icon::TrayIconEvent::Click {
+                button: tray_icon::MouseButton::Left,
+                button_state: tray_icon::MouseButtonState::Up,
+                ..
+            }
+        );
+        let left_double = matches!(
+            event,
+            tray_icon::TrayIconEvent::DoubleClick {
+                button: tray_icon::MouseButton::Left,
+                ..
+            }
+        );
+        if left_up || left_double {
+            show_main_window();
+        }
+    }));
+    tray_icon::menu::MenuEvent::set_event_handler(Some(|event: tray_icon::menu::MenuEvent| {
+        match event.id.0.as_str() {
+            "show" => show_main_window(),
+            "quit" => quit_from_tray(),
+            _ => {}
+        }
+    }));
+}
+
+pub fn start_background_wake(instance: &InstanceGuard, ctx_ready: bool) {
+    let _ = ctx_ready;
+    #[cfg(windows)]
+    {
+        let event = instance.show_event() as isize;
+        if event != 0 {
+            std::thread::spawn(move || loop {
+                let signaled = unsafe {
+                    windows_sys::Win32::System::Threading::WaitForSingleObject(
+                        event as windows_sys::Win32::Foundation::HANDLE,
+                        1000,
+                    ) == windows_sys::Win32::Foundation::WAIT_OBJECT_0
+                };
+                if signaled {
+                    show_main_window();
+                }
+                if let Some(ctx) = UI_CTX.get() {
+                    ctx.request_repaint();
+                }
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = instance;
+    }
+    if std::env::var("STF_CI_TRAY_EVENTS").ok().as_deref() == Some("1") {
+        std::thread::spawn(|| listen_ci_tray_events());
+    }
+}
+
+#[cfg(windows)]
+fn listen_ci_tray_events() {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    let names = [
+        ("Local\\StF-TestTray\0", 1u8),
+        ("Local\\StF-TestMenuShow\0", 2u8),
+        ("Local\\StF-TestMenuQuit\0", 3u8),
+    ];
+    let mut handles = Vec::new();
+    for (name, _) in names {
+        let wide: Vec<u16> = name.encode_utf16().collect();
+        let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide.as_ptr()) };
+        handles.push(handle);
+    }
+    loop {
+        for (index, handle) in handles.iter().enumerate() {
+            if handle.is_null() {
+                continue;
+            }
+            let signaled = unsafe { WaitForSingleObject(*handle, 0) == WAIT_OBJECT_0 };
+            if signaled {
+                match index {
+                    0 | 1 => show_main_window(),
+                    _ => quit_from_tray(),
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        if QUITTING.load(Ordering::SeqCst) {
+            break;
+        }
+    }
+    for handle in handles {
+        if !handle.is_null() {
+            unsafe { CloseHandle(handle) };
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn listen_ci_tray_events() {}
 
 fn create_tray() -> Option<tray_icon::TrayIcon> {
     let menu = tray_icon::menu::Menu::new();

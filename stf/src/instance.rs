@@ -49,6 +49,10 @@ mod win {
             }
             unsafe { WaitForSingleObject(self.event, 0) == WAIT_OBJECT_0 }
         }
+
+        pub fn show_event(&self) -> HANDLE {
+            self.event
+        }
     }
 
     impl Drop for InstanceGuard {
@@ -78,5 +82,8 @@ impl InstanceGuard {
     }
     pub fn take_show_request(&self) -> bool {
         false
+    }
+    pub fn show_event(&self) -> isize {
+        0
     }
 }

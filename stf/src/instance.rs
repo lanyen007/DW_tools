@@ -11,12 +11,39 @@ mod win {
     pub struct InstanceGuard {
         mutex: HANDLE,
         event: HANDLE,
+        _lock: std::fs::File,
     }
 
     impl InstanceGuard {
         pub fn acquire() -> Option<Self> {
             let mutex_name: Vec<u16> = "Local\\StF-ScanToFolder\0".encode_utf16().collect();
             let event_name: Vec<u16> = "Local\\StF-ShowWindow\0".encode_utf16().collect();
+            let dir = crate::paths::data_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let lock_path = dir.join("instance.lock");
+            let lock = {
+                use std::os::windows::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .share_mode(0)
+                    .open(&lock_path)
+            };
+            let lock = match lock {
+                Ok(file) => file,
+                Err(_) => {
+                    let event_name: Vec<u16> = "Local\\StF-ShowWindow\0".encode_utf16().collect();
+                    unsafe {
+                        let event = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
+                        if !event.is_null() {
+                            let _ = SetEvent(event);
+                            CloseHandle(event);
+                        }
+                    }
+                    let _ = std::fs::write(dir.join("instance.txt"), "second");
+                    return None;
+                }
+            };
             unsafe {
                 let existing = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, mutex_name.as_ptr());
                 let opened = !existing.is_null();
@@ -46,7 +73,11 @@ mod win {
                     return None;
                 }
                 let event = CreateEventW(std::ptr::null(), 0, 0, event_name.as_ptr());
-                Some(Self { mutex, event })
+                Some(Self {
+                    mutex,
+                    event,
+                    _lock: lock,
+                })
             }
         }
 

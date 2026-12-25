@@ -13,26 +13,32 @@ on:
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         shell: pwsh
         working-directory: lanyen-offline
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 3
 
       - uses: dtolnay/rust-toolchain@stable
+        timeout-minutes: 5
         with:
           targets: x86_64-pc-windows-msvc
 
       - name: Unit tests
+        timeout-minutes: 8
         run: cargo test --locked
 
       - name: Release build (static CRT)
+        timeout-minutes: 8
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
 
       - name: Chinese output and path checks
+        timeout-minutes: 5
         run: |
           $ErrorActionPreference = 'Stop'
           $exe = Join-Path (Get-Location) 'target\x86_64-pc-windows-msvc\release\lanyen-offline.exe'
@@ -52,12 +58,10 @@ jobs:
           if ($self -notlike '*SELFTEST_OK*') { throw "self-test failed`n$self" }
           if ($self -notlike '*自動驅動安裝*') { throw "self-test Chinese missing" }
 
-          # empty data
           $empty = & $run --ci-missing | Out-String
           if ($empty -notlike '*MISSING_OK*') { throw "empty data check failed`n$empty" }
           if ($empty -notlike '*找不到檔案*') { throw "missing-file message not Chinese" }
 
-          # prepared catalogs only
           & $run --prepare-catalogs | Out-String | Write-Host
           if (-not (Test-Path -LiteralPath (Join-Path $root 'data\drivers\catalogs\cloud.json'))) {
             throw 'prepared catalogs missing'
@@ -66,19 +70,10 @@ jobs:
           if ($prepared -notlike '*SELFTEST_OK*') { throw "prepared self-test failed" }
 
       - name: Runner-safe FTP, SMB, port checks
+        timeout-minutes: 5
         run: |
           $ErrorActionPreference = 'Stop'
           $exeDir = Join-Path $env:RUNNER_TEMP '測試 路徑\lanyen 離線'
-          $ftpRoot = Join-Path $env:RUNNER_TEMP 'lanyen-ftp-root'
-          New-Item -ItemType Directory -Path $ftpRoot -Force | Out-Null
-
-          # FTP on high port via a tiny helper written next to the test, using the same defaults the toolbox uses.
-          # Start the toolbox is interactive, so exercise the protocol with .NET against a short PowerShell FTP is not allowed to replace the Rust server.
-          # Instead compile is already done; invoke a one-shot by starting the exe is interactive.
-          # Use Python? Keep it in PowerShell by calling the Rust binary's library is not exported.
-          # Start a background job that runs a small C# listener is out of scope.
-          # The workflow starts the Rust FTP by launching the exe with redirected input is fragile.
-          # Direct check: create TCP port and a queue with an inbox driver, then remove them.
 
           $portName = 'IP_127.0.0.1'
           $printer = 'lanyen-ci-test-queue'
@@ -100,7 +95,6 @@ jobs:
             Remove-Printer -Name $printer -ErrorAction SilentlyContinue
           }
 
-          # SMB via the product code path
           $share = 'lanyenci'
           $folder = Join-Path $env:RUNNER_TEMP 'lanyen-smb-scan'
           New-Item -ItemType Directory -Path $folder -Force | Out-Null
@@ -117,7 +111,6 @@ jobs:
             cmd /c "net share $share /delete /y" | Out-Null
           }
 
-          # FTP via the product server
           $ftpRoot = Join-Path $env:RUNNER_TEMP 'lanyen-ftp-root'
           New-Item -ItemType Directory -Path $ftpRoot -Force | Out-Null
           $stopFile = Join-Path ([IO.Path]::GetTempPath()) 'lanyen-ftp-ci.stop'
@@ -185,29 +178,173 @@ jobs:
           Write-Host 'FTP_OK'
 
       - name: Driver staging dry check
+        timeout-minutes: 8
         run: |
           $ErrorActionPreference = 'Stop'
-          # Download one small official package used by the live scripts, verify SHA-256, extract, and confirm an INF exists.
-          # Staging with pnputil is attempted; failure is reported, not ignored, unless the runner blocks driver install.
+          $logDir = Join-Path $env:RUNNER_TEMP 'lanyen-ci-logs'
+          New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+          $diag = Join-Path $logDir 'driver-diag.txt'
+          function Write-Diag([string]$msg) {
+            $line = "$(Get-Date -Format o) $msg"
+            Add-Content -LiteralPath $diag -Value $line -Encoding UTF8
+            Write-Host $line
+          }
+          function Dump-Windows {
+            try {
+              Add-Type -TypeDefinition @"
+          using System;
+          using System.Text;
+          using System.Runtime.InteropServices;
+          public static class LanyenWinEnum {
+            public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+            [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+          }
+          "@ -ErrorAction SilentlyContinue
+              $titles = New-Object System.Collections.Generic.List[string]
+              $cb = [LanyenWinEnum+EnumProc]{
+                param($h, $l)
+                if ([LanyenWinEnum]::IsWindowVisible($h)) {
+                  $sb = New-Object System.Text.StringBuilder 512
+                  [void][LanyenWinEnum]::GetWindowText($h, $sb, $sb.Capacity)
+                  $t = $sb.ToString()
+                  if ($t) { $titles.Add($t) }
+                }
+                return $true
+              }
+              [void][LanyenWinEnum]::EnumWindows($cb, [IntPtr]::Zero)
+              Write-Diag ("WINDOWS " + (($titles | Select-Object -Unique) -join ' | '))
+            } catch {
+              Write-Diag "WINDOWS_ENUM_FAILED $($_.Exception.Message)"
+            }
+          }
+
+          Write-Diag 'STEP download'
           $url = 'https://github.com/lanyen007/FLGPQT/releases/download/drivers-sharp-snmp-20261109/SHARP_T1_AR-M236_02.00.00.00.zip'
           $sha = 'dba3ea23bbd3966a0e8cf4ab51ba635049f1ac7f73bb4e464398fa6d54495f03'
           $zip = Join-Path $env:RUNNER_TEMP 'SHARP_T1_AR-M236_02.00.00.00.zip'
-          Invoke-WebRequest -Uri $url -OutFile $zip
+          Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 60
           $got = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($got -ne $sha) { throw "SHA256 mismatch $got" }
+          Write-Diag "SHA_OK $got"
+
           $dest = Join-Path $env:RUNNER_TEMP 'sharp-t1'
+          if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
           Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
           $inf = Get-ChildItem -Path $dest -Filter *.inf -Recurse | Select-Object -First 1
           if (-not $inf) { throw 'INF not found in Sharp package' }
-          Write-Host "INF $($inf.FullName)"
-          $pnp = & pnputil.exe /add-driver $inf.FullName /install 2>&1 | Out-String
-          Write-Host $pnp
-          if ($LASTEXITCODE -ne 0) {
-            throw "pnputil staging failed with exit $LASTEXITCODE"
+          $cat = Get-ChildItem -Path $dest -Filter *.cat -Recurse | Select-Object -First 1
+          Write-Diag "INF $($inf.FullName)"
+          Write-Diag "CAT $($cat.FullName)"
+
+          $sig = Get-AuthenticodeSignature -LiteralPath $cat.FullName
+          Write-Diag "AUTHENTICODE status=$($sig.Status) statusMessage=$($sig.StatusMessage)"
+          if ($sig.SignerCertificate) {
+            Write-Diag "SIGNER subject=$($sig.SignerCertificate.Subject)"
+            Write-Diag "SIGNER issuer=$($sig.SignerCertificate.Issuer)"
+            Write-Diag "SIGNER notAfter=$($sig.SignerCertificate.NotAfter.ToString('o')) thumb=$($sig.SignerCertificate.Thumbprint)"
+          } else {
+            Write-Diag 'SIGNER missing'
+          }
+          if ($sig.TimeStamperCertificate) {
+            Write-Diag "TIMESTAMP subject=$($sig.TimeStamperCertificate.Subject) notAfter=$($sig.TimeStamperCertificate.NotAfter.ToString('o'))"
+          } else {
+            Write-Diag 'TIMESTAMP missing'
+          }
+
+          $setup = 'C:\Windows\INF\setupapi.dev.log'
+          $setupBefore = if (Test-Path -LiteralPath $setup) { (Get-Item -LiteralPath $setup).Length } else { 0 }
+          Write-Diag "SETUPAPI_BYTES_BEFORE $setupBefore"
+          Dump-Windows
+
+          $outFile = Join-Path $logDir 'pnputil-out.txt'
+          $errFile = Join-Path $logDir 'pnputil-err.txt'
+          Write-Diag 'STEP pnputil start'
+          $proc = Start-Process -FilePath "$env:windir\System32\pnputil.exe" -ArgumentList @('/add-driver', $inf.FullName, '/install') -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+          $deadline = (Get-Date).AddSeconds(90)
+          while (-not $proc.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 5
+            $alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+            Write-Diag "PNPUTIL still running pid=$($proc.Id) alive=$([bool]$alive)"
+            Get-Process | Where-Object { $_.ProcessName -match 'pnputil|consent|Credential|smartscreen|dllhost|WerFault' } | ForEach-Object {
+              Write-Diag "PROC $($_.Id) $($_.ProcessName) $($_.MainWindowTitle)"
+            }
+            Dump-Windows
+          }
+
+          if (-not $proc.HasExited) {
+            Write-Diag 'PNPUTIL_TIMEOUT killing'
+            try { $proc.Kill() } catch {}
+            if (Test-Path -LiteralPath $setup) {
+              Copy-Item -LiteralPath $setup -Destination (Join-Path $logDir 'setupapi.dev.log') -Force
+              Get-Content -LiteralPath $setup -Tail 80 | ForEach-Object { Write-Diag "SETUP $_" }
+            }
+            if (Test-Path -LiteralPath $outFile) { Get-Content -LiteralPath $outFile | ForEach-Object { Write-Diag "PNPOUT $_" } }
+            if (Test-Path -LiteralPath $errFile) { Get-Content -LiteralPath $errFile | ForEach-Object { Write-Diag "PNPERR $_" } }
+            throw 'pnputil did not finish within 90 seconds; see driver-diag.txt'
+          }
+
+          $proc.WaitForExit()
+          $code = $proc.ExitCode
+          Write-Diag "PNPUTIL_EXIT $code"
+          if (Test-Path -LiteralPath $outFile) { Get-Content -LiteralPath $outFile | ForEach-Object { Write-Diag "PNPOUT $_" } }
+          if (Test-Path -LiteralPath $errFile) { Get-Content -LiteralPath $errFile | ForEach-Object { Write-Diag "PNPERR $_" } }
+          if (Test-Path -LiteralPath $setup) {
+            Copy-Item -LiteralPath $setup -Destination (Join-Path $logDir 'setupapi.dev.log') -Force
+            Get-Content -LiteralPath $setup -Tail 40 | ForEach-Object { Write-Diag "SETUP $_" }
+          }
+          if ($code -ne 0) { throw "pnputil staging failed with exit $code" }
+
+          $published = & pnputil.exe /enum-drivers | Out-String
+          Write-Diag $published
+          if ($published -notmatch 'sf0bmenu\.inf' -and $published -notmatch 'SHARP') {
+            # pnputil lists published name oemNN.inf; also check printer driver store after Add-PrinterDriver
+            Write-Diag 'enum-drivers did not show original inf name; continuing to printer driver check'
+          }
+
+          $driverName = $null
+          $infText = Get-Content -LiteralPath $inf.FullName -Raw
+          if ($infText -match '(?im)^"([^"]+)"\s*=') { }
+          # Model name from INF [Models] section, first quoted string
+          $model = [regex]::Match($infText, '(?m)^\s*"([^"]+)"\s*=').Groups[1].Value
+          Write-Diag "MODEL $model"
+          if (-not $model) { throw 'could not read driver model name from INF' }
+          Add-PrinterDriver -Name $model -ErrorAction Stop
+          $stored = Get-PrinterDriver -Name $model -ErrorAction Stop
+          Write-Diag "STORE_OK $($stored.Name)"
+
+          $portName = 'IP_127.0.0.2'
+          $queue = 'lanyen-ci-sharp-queue'
+          try {
+            if (-not (Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue)) {
+              Add-PrinterPort -Name $portName -PrinterHostAddress '127.0.0.2' -ErrorAction Stop
+            }
+            Add-Printer -Name $queue -DriverName $model -PortName $portName -ErrorAction Stop
+            $q = Get-Printer -Name $queue -ErrorAction Stop
+            if ($q.DriverName -ne $model) { throw "queue driver mismatch $($q.DriverName)" }
+            Write-Diag "QUEUE_OK $($q.Name) $($q.DriverName)"
+          } finally {
+            Remove-Printer -Name $queue -ErrorAction SilentlyContinue
+            Remove-PrinterDriver -Name $model -ErrorAction SilentlyContinue
+            $oem = & pnputil.exe /enum-drivers | Out-String
+            Write-Diag 'CLEANUP enum after remove'
           }
           Write-Host 'STAGE_OK'
 
+      - name: Upload failure logs
+        if: failure()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: lanyen-offline-failure-logs
+          path: |
+            ${{ runner.temp }}/lanyen-ci-logs
+            C:\Windows\INF\setupapi.dev.log
+          if-no-files-found: warn
+
       - name: Upload exe
+        timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
           name: lanyen-offline-exe

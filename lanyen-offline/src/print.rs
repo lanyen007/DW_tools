@@ -1,6 +1,58 @@
 use crate::console;
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Run a command, capture output, and stop waiting after `secs`.
+/// Returns exit code and combined text. A timeout is an error, never a silent wait.
+fn run_capture(mut cmd: Command, secs: u64, waiting_hint: Option<&str>) -> Result<(i32, String), String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut stdout = child.stdout.take().ok_or_else(|| "無法讀取輸出".to_string())?;
+    let mut stderr = child.stderr.take().ok_or_else(|| "無法讀取錯誤輸出".to_string())?;
+    let out_thread = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let err_thread = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf);
+        buf
+    });
+    let start = Instant::now();
+    let mut warned = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut text = String::from_utf8_lossy(&out_thread.join().unwrap_or_default()).into_owned();
+                text.push_str(&String::from_utf8_lossy(&err_thread.join().unwrap_or_default()));
+                return Ok((status.code().unwrap_or(1), text));
+            }
+            Ok(None) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        let elapsed = start.elapsed().as_secs();
+        if !warned && elapsed >= 15 {
+            if let Some(hint) = waiting_hint {
+                console::warn(hint);
+            }
+            warned = true;
+        }
+        if elapsed >= secs {
+            let _ = child.kill();
+            let _ = child.wait();
+            let mut text = String::from_utf8_lossy(&out_thread.join().unwrap_or_default()).into_owned();
+            text.push_str(&String::from_utf8_lossy(&err_thread.join().unwrap_or_default()));
+            return Err(format!(
+                "等待超過 {secs} 秒仍未結束。若畫面上有「Windows 安全性」視窗，請先看該視窗是否在詢問是否安裝這個發行者的驅動。\n{text}"
+            ));
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
 
 fn windir() -> String {
     std::env::var("windir").unwrap_or_else(|_| "C:\\Windows".into())
@@ -31,10 +83,7 @@ pub fn ps_env(script: &str, vars: &[(&str, &str)]) -> Result<(i32, String), Stri
     for (k, v) in vars {
         cmd.env(k, v);
     }
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    Ok((out.status.code().unwrap_or(1), text))
+    run_capture(cmd, 90, None)
 }
 
 pub fn driver_in_store(name: &str) -> bool {
@@ -46,17 +95,20 @@ pub fn driver_in_store(name: &str) -> bool {
 
 pub fn add_driver_package(inf: &Path) -> Result<(), String> {
     let inf_s = inf.to_string_lossy().to_string();
-    let out = Command::new(pnputil())
-        .args(["/add-driver", &inf_s, "/install"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    console::info("正在把驅動加入驅動存放區。");
+    console::warn("若出現「Windows 安全性」視窗，請查看發行者後選擇是否安裝。程式會等待，不會在背景默默卡住。");
+    let mut cmd = Command::new(pnputil());
+    cmd.args(["/add-driver", &inf_s, "/install"]);
+    let (code, text) = run_capture(
+        cmd,
+        180,
+        Some("仍在等待驅動安裝。請檢查工作列或畫面後方是否有「Windows 安全性」確認視窗。"),
+    )?;
     for line in text.lines() {
         println!("  {line}");
+    }
+    if code != 0 {
+        return Err(format!("pnputil 結束代碼 {code}。驅動沒有加入存放區。"));
     }
     Ok(())
 }

@@ -478,7 +478,7 @@ pub fn run_health_watch() -> Result<()> {
                 let _ = std::fs::remove_file(path);
             }
         }
-        if take_coalesced_change(Duration::from_secs(2)) {
+        if take_coalesced_change(Duration::from_secs(6)) {
             last = run_check(&cfg, &hub, "network", &mut memory);
         }
         if let Some(period) = interval_period(&cfg) {
@@ -525,10 +525,10 @@ mod tests {
     fn coalesced_change_waits_for_quiet() {
         NET_DIRTY.store(false, Ordering::SeqCst);
         mark_network_change();
-        assert!(!take_coalesced_change(Duration::from_secs(2)));
-        NET_LAST_MS.store(now_ms().saturating_sub(2500), Ordering::SeqCst);
-        assert!(take_coalesced_change(Duration::from_secs(2)));
-        assert!(!take_coalesced_change(Duration::from_secs(2)));
+        assert!(!take_coalesced_change(Duration::from_secs(6)));
+        NET_LAST_MS.store(now_ms().saturating_sub(6500), Ordering::SeqCst);
+        assert!(take_coalesced_change(Duration::from_secs(6)));
+        assert!(!take_coalesced_change(Duration::from_secs(6)));
     }
 
     #[test]

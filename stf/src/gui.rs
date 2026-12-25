@@ -1762,7 +1762,7 @@ impl StfApp {
                 self.begin_check("startup", true);
             }
         }
-        if !self.health_busy && health::take_coalesced_change(Duration::from_secs(2)) {
+        if !self.health_busy && health::take_coalesced_change(Duration::from_secs(6)) {
             self.begin_check("network", false);
         }
         if let Some(period) = health::interval_period(&self.cfg) {
@@ -2200,7 +2200,7 @@ fn start_hidden_workers(hub: Arc<Mutex<ServiceHub>>) {
             if QUITTING.load(Ordering::SeqCst) {
                 break;
             }
-            if health::take_coalesced_change(Duration::from_secs(2)) {
+            if health::take_coalesced_change(Duration::from_secs(6)) {
                 run_hidden_check("network", &health_hub);
             }
             std::thread::sleep(Duration::from_millis(200));

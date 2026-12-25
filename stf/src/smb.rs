@@ -451,10 +451,28 @@ fn close_sessions_for_user(user: &str) {
             NetApiBufferFree(buf as _);
         }
         for (client, name) in victims {
-            let client_w = wide(&client);
-            let name_w = wide(&name);
+            // NetSessionDel expects the client name to start with \\.
+            let client_unc = if client.starts_with("\\\\") {
+                client.clone()
+            } else {
+                format!("\\\\{client}")
+            };
+            let short = name.rsplit(['\\', '/']).next().unwrap_or(&name).to_string();
+            for client_name in [client.as_str(), client_unc.as_str()] {
+                let client_w = wide(client_name);
+                for user_name in [name.as_str(), short.as_str()] {
+                    let name_w = wide(user_name);
+                    unsafe {
+                        NetSessionDel(std::ptr::null(), client_w.as_ptr(), name_w.as_ptr());
+                    }
+                }
+            }
+        }
+        // Also drop every session for this account, regardless of client-name format.
+        for user_name in [user, &format!(".\\{user}")] {
+            let name_w = wide(user_name);
             unsafe {
-                NetSessionDel(std::ptr::null(), client_w.as_ptr(), name_w.as_ptr());
+                NetSessionDel(std::ptr::null(), std::ptr::null(), name_w.as_ptr());
             }
         }
         if status != 234 || read == 0 {

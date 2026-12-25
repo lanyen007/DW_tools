@@ -124,7 +124,7 @@ try {
     Start-Sleep -Milliseconds 300
     $now = Check-Lines
   } while ($now.Count -le $before -and (Get-Date) -lt $deadline)
-  Start-Sleep -Seconds 5
+  Start-Sleep -Seconds 8
   $now = Check-Lines
   $added = $now.Count - $before
   if ($added -ne 1) { throw "network change produced $added checks, expected 1: $($now -join ' | ')" }

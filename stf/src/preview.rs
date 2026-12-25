@@ -202,36 +202,35 @@ fn render_pdf_windows(path: &Path, max_edge: u32) -> Result<Vec<PreviewPage>> {
 fn decode_stream_image(
     stream: &windows::Storage::Streams::InMemoryRandomAccessStream,
 ) -> Result<DynamicImage> {
-    use windows::Graphics::Imaging::BitmapDecoder;
-    use windows::Storage::Streams::DataReader;
+    use windows::Graphics::Imaging::{
+        BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode,
+        ExifOrientationMode,
+    };
     stream.Seek(0).ok();
     let decoder = BitmapDecoder::CreateAsync(stream)
         .and_then(|op| op.get())
         .map_err(|_| StfError::new("無法讀取 PDF 預覽圖。"))?;
-    let bitmap = decoder
-        .GetSoftwareBitmapAsync()
+    let width = decoder
+        .PixelWidth()
+        .map_err(|_| StfError::new("無法讀取 PDF 預覽圖。"))?;
+    let height = decoder
+        .PixelHeight()
+        .map_err(|_| StfError::new("無法讀取 PDF 預覽圖。"))?;
+    let transform = BitmapTransform::new().map_err(|_| StfError::new("無法讀取 PDF 預覽圖。"))?;
+    let provider = decoder
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Rgba8,
+            BitmapAlphaMode::Straight,
+            &transform,
+            ExifOrientationMode::IgnoreExifOrientation,
+            ColorManagementMode::DoNotColorManage,
+        )
         .and_then(|op| op.get())
         .map_err(|_| StfError::new("無法讀取 PDF 預覽圖。"))?;
-    let converted = windows::Graphics::Imaging::SoftwareBitmap::Convert(
-        &bitmap,
-        windows::Graphics::Imaging::BitmapPixelFormat::Rgba8,
-    )
-    .map_err(|_| StfError::new("無法轉換 PDF 預覽圖。"))?;
-    let width = converted.PixelWidth().unwrap_or(0) as u32;
-    let height = converted.PixelHeight().unwrap_or(0) as u32;
-    let buffer = converted
-        .LockBuffer(windows::Graphics::Imaging::BitmapBufferAccessMode::Read)
+    let bytes = provider
+        .DetachPixelData()
         .map_err(|_| StfError::new("無法讀取 PDF 預覽圖。"))?;
-    let reference = buffer
-        .CreateReference()
-        .map_err(|_| StfError::new("無法讀取 PDF 預覽圖。"))?;
-    let reader = DataReader::FromBuffer(&reference)
-        .map_err(|_| StfError::new("無法讀取 PDF 預覽圖。"))?;
-    let mut bytes = vec![0u8; (width * height * 4) as usize];
-    reader
-        .ReadBytes(&mut bytes)
-        .map_err(|_| StfError::new("無法讀取 PDF 預覽圖。"))?;
-    let img = RgbaImage::from_raw(width, height, bytes)
+    let img = RgbaImage::from_raw(width, height, bytes.to_vec())
         .ok_or_else(|| StfError::new("PDF 預覽圖尺寸不正確。"))?;
     Ok(DynamicImage::ImageRgba8(img))
 }

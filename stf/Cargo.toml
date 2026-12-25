@@ -36,6 +36,8 @@ encoding_rs = "0.8"
 once_cell = "1"
 parking_lot = "0.12"
 log = "0.4"
+lopdf = "0.34"
+fontdue = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

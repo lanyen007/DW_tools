@@ -22,7 +22,15 @@ enum Page {
     SetupSharp,
     SetupFuji,
     Health,
+    Pdf,
     Help,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FitMode {
+    Page,
+    Width,
+    Manual,
 }
 
 pub struct StfApp {
@@ -67,6 +75,26 @@ pub struct StfApp {
     share_prompt: String,
     reuse_mode: bool,
     existing_account: bool,
+    fit_mode: FitMode,
+    preview_zoom: f32,
+    preview_edge: u32,
+    last_theme_check: Instant,
+    pdf_files: Vec<PathBuf>,
+    pdf_range: String,
+    pdf_rotate: i64,
+    pdf_format: String,
+    pdf_start: u32,
+    pdf_position: String,
+    pdf_margin: f32,
+    pdf_font: f32,
+    pdf_threshold: u8,
+    pdf_dpi: u32,
+    pdf_pure: bool,
+    pdf_page_size: u8,
+    pdf_status: String,
+    pdf_busy: bool,
+    pdf_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pdf_rx: Option<Receiver<String>>,
 }
 
 struct CiShots {
@@ -84,6 +112,11 @@ impl StfApp {
         start_hidden: bool,
     ) -> Self {
         install_fonts(&cc.egui_ctx);
+        if let Ok(scale) = std::env::var("STF_UI_SCALE") {
+            if let Ok(scale) = scale.parse::<f32>() {
+                cc.egui_ctx.set_pixels_per_point(scale.clamp(1.0, 2.0));
+            }
+        }
         let fresh = !stf::paths::config_path().exists();
         let fill_smb = fresh && cfg.smb_password_blob.is_empty();
         let fill_sftp = fresh && cfg.sftp_password_blob.is_empty();
@@ -100,6 +133,7 @@ impl StfApp {
             Some("setup-sharp") => Page::SetupSharp,
             Some("setup-fuji") => Page::SetupFuji,
             Some("health") => Page::Health,
+            Some("pdf") => Page::Pdf,
             Some("help") => Page::Help,
             _ => Page::Main,
         };
@@ -166,6 +200,26 @@ impl StfApp {
             share_prompt: String::new(),
             reuse_mode: false,
             existing_account: false,
+            fit_mode: FitMode::Page,
+            preview_zoom: 1.0,
+            preview_edge: 1200,
+            last_theme_check: Instant::now() - Duration::from_secs(2),
+            pdf_files: Vec::new(),
+            pdf_range: String::new(),
+            pdf_rotate: 90,
+            pdf_format: "第{n}頁".into(),
+            pdf_start: 1,
+            pdf_position: "bottom-center".into(),
+            pdf_margin: 24.0,
+            pdf_font: 14.0,
+            pdf_threshold: 128,
+            pdf_dpi: 200,
+            pdf_pure: true,
+            pdf_page_size: 0,
+            pdf_status: String::new(),
+            pdf_busy: false,
+            pdf_cancel: None,
+            pdf_rx: None,
         };
         app.refresh_shares();
         app.reload_scans();
@@ -214,8 +268,10 @@ impl StfApp {
         self.preview_tex = None;
         let (tx, rx) = mpsc::channel();
         self.preview_rx = Some(rx);
+        let edge = self.preview_edge;
         std::thread::spawn(move || {
-            let doc = std::panic::catch_unwind(|| preview::render_file(&path, 1200)).unwrap_or(
+            let render_path = path.clone();
+            let doc = std::panic::catch_unwind(move || preview::render_file(&render_path, edge)).unwrap_or(
                 preview::PreviewDoc {
                     pages: Vec::new(),
                     error: Some("預覽這個檔案時發生錯誤，程式仍可繼續使用。".into()),
@@ -232,6 +288,43 @@ impl StfApp {
         shots.frames += 1;
         if std::env::var("STF_SHOT_REUSE").ok().as_deref() == Some("1") {
             self.page = Page::Receive;
+        }
+        if let Ok(one) = std::env::var("STF_SHOT_ONE") {
+            self.page = match std::env::var("STF_UI_PAGE").ok().as_deref() {
+                Some("receive") => Page::Receive,
+                Some("pdf") => Page::Pdf,
+                _ => Page::Main,
+            };
+            if shots.frames > 18 && !shots.waiting {
+                shots.waiting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+            }
+            if shots.waiting {
+                let image = ctx.input(|i| {
+                    i.events.iter().find_map(|event| match event {
+                        egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                        _ => None,
+                    })
+                });
+                if let Some(image) = image {
+                    let path = shots.dir.join(&one);
+                    let _ = std::fs::create_dir_all(&shots.dir);
+                    let mut rgba = Vec::with_capacity(image.pixels.len() * 4);
+                    for px in image.pixels.iter() {
+                        rgba.extend_from_slice(&[px.r(), px.g(), px.b(), px.a()]);
+                    }
+                    let _ = image::save_buffer(
+                        &path,
+                        &rgba,
+                        image.width() as u32,
+                        image.height() as u32,
+                        image::ColorType::Rgba8,
+                    );
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            return;
         }
         if shots.waiting {
             let image = ctx.input(|i| {
@@ -328,8 +421,10 @@ impl StfApp {
 
 impl eframe::App for StfApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.apply_theme(ctx);
         self.poll_arrivals();
         self.take_preview(ctx);
+        self.poll_pdf();
         self.drive_ci_screenshots(ctx);
         self.poll_health(ctx);
         ctx.request_repaint_after(Duration::from_millis(400));
@@ -396,6 +491,9 @@ impl eframe::App for StfApp {
                 if ui.selectable_label(self.page == Page::Health, "連線檢查").clicked() {
                     self.page = Page::Health;
                 }
+                if ui.selectable_label(self.page == Page::Pdf, "PDF 工具").clicked() {
+                    self.page = Page::Pdf;
+                }
                 if ui.selectable_label(self.page == Page::Help, "使用說明").clicked() {
                     self.page = Page::Help;
                 }
@@ -426,6 +524,7 @@ impl eframe::App for StfApp {
             Page::SetupSharp => self.ui_setup(ui, Brand::Sharp),
             Page::SetupFuji => self.ui_setup(ui, Brand::Fuji),
             Page::Health => self.ui_health(ui),
+            Page::Pdf => self.ui_pdf(ui),
             Page::Help => self.ui_help(ui),
         });
     }
@@ -463,141 +562,530 @@ impl StfApp {
         });
         ui.separator();
         let ctx = ui.ctx().clone();
-        ui.columns(2, |cols| {
-            cols[0].label("掃描檔");
-            egui::ScrollArea::vertical()
-                .id_salt("scan-list")
-                .max_height(520.0)
-                .show(&mut cols[0], |ui| {
-                    let mut clicked = None;
-                    for (i, scan) in self.scans.iter().enumerate() {
-                        let label = if scan.folder.is_empty() {
-                            format!("{}    {}", scan.name, scan.modified)
-                        } else {
-                            format!("{} / {}    {}", scan.folder, scan.name, scan.modified)
-                        };
-                        if ui.selectable_label(self.selected == Some(i), label).clicked() {
+        let total = ui.available_width();
+        let split = (total * self.cfg.list_split).clamp(180.0, (total - 220.0).max(180.0));
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(split, ui.available_height()),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| self.ui_scan_list(ui),
+            );
+            let drag = ui.allocate_response(egui::vec2(8.0, ui.available_height()), egui::Sense::drag());
+            ui.painter().vline(
+                drag.rect.center().x,
+                drag.rect.y_range(),
+                egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
+            );
+            if drag.dragged() {
+                let delta = drag.drag_delta().x / total.max(1.0);
+                self.cfg.list_split = (self.cfg.list_split + delta).clamp(0.22, 0.72);
+            }
+            if drag.drag_stopped() {
+                let _ = self.cfg.save();
+            }
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), ui.available_height()),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| self.ui_preview_pane(ui, &ctx),
+            );
+        });
+    }
+
+    fn ui_scan_list(&mut self, ui: &mut egui::Ui) {
+        ui.label("掃描檔");
+        let width = ui.available_width();
+        let show_date = width >= 360.0;
+        let show_size = width >= 460.0;
+        let show_folder = width >= 540.0;
+        egui::ScrollArea::vertical()
+            .id_salt("scan-list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_max_width(width);
+                let mut clicked = None;
+                for (i, scan) in self.scans.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let mut reserved = 8.0;
+                        if show_date {
+                            reserved += 118.0;
+                        }
+                        if show_size {
+                            reserved += 72.0;
+                        }
+                        if show_folder {
+                            reserved += 80.0;
+                        }
+                        let name_w = (ui.available_width() - reserved).max(48.0);
+                        let shown = ellipsize_name(&scan.name, name_w, ui);
+                        let response = ui.add_sized(
+                            [name_w, 22.0],
+                            egui::SelectableLabel::new(self.selected == Some(i), shown),
+                        );
+                        if response.clicked() {
                             clicked = Some(i);
                         }
+                        response.on_hover_text(&scan.name);
+                        if show_folder && !scan.folder.is_empty() {
+                            ui.add_sized([80.0, 22.0], egui::Label::new(&scan.folder).truncate());
+                        }
+                        if show_date {
+                            ui.add_sized([118.0, 22.0], egui::Label::new(&scan.modified));
+                        }
+                        if show_size {
+                            ui.add_sized([72.0, 22.0], egui::Label::new(format_size(scan.size)));
+                        }
+                    });
+                }
+                if let Some(i) = clicked {
+                    self.selected = Some(i);
+                    self.rename_edit = self.scans[i].name.clone();
+                    let path = self.scans[i].path.clone();
+                    self.request_preview(path);
+                }
+            });
+    }
+
+    fn ui_preview_pane(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label("預覽");
+        if let Some(i) = self.selected {
+            if let Some(scan) = self.scans.get(i).cloned() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("開啟").clicked() {
+                        if let Err(e) = files::open_default(&scan.path) {
+                            self.status = e.message;
+                        }
                     }
-                    if let Some(i) = clicked {
-                        self.selected = Some(i);
-                        self.rename_edit = self.scans[i].name.clone();
-                        let path = self.scans[i].path.clone();
-                        self.request_preview(path);
+                    if ui.button("送到 PDF 工具").clicked() {
+                        if !self.pdf_files.iter().any(|p| p == &scan.path) {
+                            self.pdf_files.push(scan.path.clone());
+                        }
+                        self.page = Page::Pdf;
+                    }
+                    if ui.button("刪除到資源回收筒").clicked() {
+                        match files::recycle(&scan.path) {
+                            Ok(()) => {
+                                self.selected = None;
+                                self.preview = None;
+                                self.reload_scans();
+                            }
+                            Err(e) => self.status = e.message,
+                        }
                     }
                 });
-
-            cols[1].label("預覽");
-            if let Some(i) = self.selected {
-                if let Some(scan) = self.scans.get(i).cloned() {
-                    cols[1].horizontal(|ui| {
-                        if ui.button("開啟").clicked() {
-                            if let Err(e) = files::open_default(&scan.path) {
-                                self.status = e.message;
-                            }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("重新命名：");
+                    ui.text_edit_singleline(&mut self.rename_edit);
+                    if ui.button("套用").clicked() {
+                        match files::rename_scan(&scan.path, &self.rename_edit) {
+                            Ok(_) => self.reload_scans(),
+                            Err(e) => self.status = e.message,
                         }
-                        if ui.button("刪除到資源回收筒").clicked() {
-                            match files::recycle(&scan.path) {
-                                Ok(()) => {
-                                    self.selected = None;
-                                    self.preview = None;
-                                    self.reload_scans();
-                                }
-                                Err(e) => self.status = e.message,
-                            }
-                        }
-                    });
-                    cols[1].horizontal(|ui| {
-                        ui.label("重新命名：");
-                        ui.text_edit_singleline(&mut self.rename_edit);
-                        if ui.button("套用").clicked() {
-                            match files::rename_scan(&scan.path, &self.rename_edit) {
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("分類資料夾：");
+                    ui.text_edit_singleline(&mut self.category_edit);
+                    if ui.button("移入分類").clicked() {
+                        match files::create_category(&self.cfg.scan_folder, &self.category_edit) {
+                            Ok(dir) => match files::move_scan(&scan.path, &dir) {
                                 Ok(_) => self.reload_scans(),
                                 Err(e) => self.status = e.message,
-                            }
+                            },
+                            Err(e) => self.status = e.message,
                         }
+                    }
+                });
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("整頁").clicked() {
+                self.fit_mode = FitMode::Page;
+            }
+            if ui.button("符合寬度").clicked() {
+                self.fit_mode = FitMode::Width;
+            }
+            if ui.button("放大").clicked() {
+                self.fit_mode = FitMode::Manual;
+                self.preview_zoom = (self.preview_zoom * 1.25).min(6.0);
+                self.rerender_preview();
+            }
+            if ui.button("縮小").clicked() {
+                self.fit_mode = FitMode::Manual;
+                self.preview_zoom = (self.preview_zoom / 1.25).max(0.25);
+                self.rerender_preview();
+            }
+        });
+        let ctrl_scroll = ui.input(|i| {
+            if i.modifiers.ctrl {
+                Some(i.raw_scroll_delta.y)
+            } else {
+                None
+            }
+        });
+        if let Some(delta) = ctrl_scroll {
+            if delta.abs() > 0.0 {
+                self.fit_mode = FitMode::Manual;
+                if delta > 0.0 {
+                    self.preview_zoom = (self.preview_zoom * 1.1).min(6.0);
+                } else {
+                    self.preview_zoom = (self.preview_zoom / 1.1).max(0.25);
+                }
+                self.rerender_preview();
+            }
+        }
+        match &self.preview {
+            Some(doc) if doc.error.is_some() => {
+                ui.colored_label(
+                    Color32::from_rgb(160, 40, 40),
+                    doc.error.clone().unwrap_or_default(),
+                );
+            }
+            Some(doc) if !doc.pages.is_empty() => {
+                let page_count = doc.pages.len();
+                ui.horizontal(|ui| {
+                    if ui.button("上一頁").clicked() && self.preview_page > 0 {
+                        self.preview_page -= 1;
+                        self.preview_tex = None;
+                    }
+                    ui.label(format!("第 {} / {} 頁", self.preview_page + 1, page_count));
+                    if ui.button("下一頁").clicked() && self.preview_page + 1 < page_count {
+                        self.preview_page += 1;
+                        self.preview_tex = None;
+                    }
+                });
+                if self.preview_tex.is_none() {
+                    if let Some(page) = doc.pages.get(self.preview_page) {
+                        let image = ColorImage::from_rgba_unmultiplied(
+                            [page.width as usize, page.height as usize],
+                            &page.rgba,
+                        );
+                        self.preview_tex =
+                            Some(ctx.load_texture("preview", image, TextureOptions::LINEAR));
+                    }
+                }
+                if let Some(tex) = &self.preview_tex {
+                    let avail = ui.available_size();
+                    let native = tex.size_vec2();
+                    let scale = match self.fit_mode {
+                        FitMode::Page => (avail.x / native.x).min(avail.y / native.y),
+                        FitMode::Width => avail.x / native.x,
+                        FitMode::Manual => self.preview_zoom,
+                    }
+                    .max(0.05);
+                    let size = native * scale;
+                    egui::ScrollArea::both().show(ui, |ui| {
+                        ui.image((tex.id(), size));
                     });
-                    cols[1].horizontal(|ui| {
-                        ui.label("分類資料夾：");
-                        ui.text_edit_singleline(&mut self.category_edit);
-                        if ui.button("移入分類").clicked() {
-                            match files::create_category(&self.cfg.scan_folder, &self.category_edit)
-                            {
-                                Ok(dir) => match files::move_scan(&scan.path, &dir) {
-                                    Ok(_) => self.reload_scans(),
-                                    Err(e) => self.status = e.message,
-                                },
-                                Err(e) => self.status = e.message,
-                            }
+                }
+            }
+            Some(_) => {
+                ui.label("沒有可顯示的預覽。");
+            }
+            None if self.selected.is_some() => {
+                ui.label("正在產生預覽…");
+            }
+            None => {
+                ui.label("請選擇一個掃描檔。");
+            }
+        }
+    }
+
+    fn rerender_preview(&mut self) {
+        let ppp = 1.0;
+        let edge = ((1400.0 * self.preview_zoom * ppp) as u32).clamp(600, 3600);
+        if edge.abs_diff(self.preview_edge) < 80 {
+            return;
+        }
+        self.preview_edge = edge;
+        if let Some(i) = self.selected {
+            if let Some(scan) = self.scans.get(i) {
+                let path = scan.path.clone();
+                self.preview_for = None;
+                self.request_preview(path);
+            }
+        }
+    }
+
+    fn apply_theme(&mut self, ctx: &egui::Context) {
+        if let Ok(mode) = std::env::var("STF_THEME") {
+            self.cfg.theme = mode;
+        }
+        if self.last_theme_check.elapsed() < Duration::from_millis(700) {
+            return;
+        }
+        self.last_theme_check = Instant::now();
+        let dark = stf::theme::resolve_dark(&self.cfg.theme);
+        let mut visuals = if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        if dark {
+            visuals.window_fill = Color32::from_rgb(18, 18, 18);
+            visuals.panel_fill = Color32::from_rgb(18, 18, 18);
+            visuals.override_text_color = Some(Color32::from_rgb(240, 240, 240));
+            visuals.widgets.inactive.bg_fill = Color32::from_rgb(42, 42, 42);
+            visuals.widgets.hovered.bg_fill = Color32::from_rgb(64, 64, 64);
+            visuals.widgets.active.bg_fill = Color32::from_rgb(80, 80, 80);
+        } else {
+            visuals.window_fill = Color32::WHITE;
+            visuals.panel_fill = Color32::WHITE;
+            visuals.override_text_color = Some(Color32::from_rgb(20, 20, 20));
+            visuals.widgets.inactive.bg_fill = Color32::from_rgb(235, 235, 235);
+            visuals.widgets.hovered.bg_fill = Color32::from_rgb(220, 220, 220);
+            visuals.widgets.active.bg_fill = Color32::from_rgb(200, 200, 200);
+        }
+        ctx.set_visuals(visuals);
+    }
+
+    fn poll_pdf(&mut self) {
+        if let Some(rx) = &self.pdf_rx {
+            if let Ok(msg) = rx.try_recv() {
+                self.pdf_status = msg;
+                self.pdf_busy = false;
+                self.pdf_rx = None;
+                self.pdf_cancel = None;
+            }
+        }
+    }
+
+    fn start_pdf<F>(&mut self, job: F)
+    where
+        F: FnOnce(&std::sync::atomic::AtomicBool) -> String + Send + 'static,
+    {
+        if self.pdf_busy {
+            return;
+        }
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.pdf_cancel = Some(cancel.clone());
+        self.pdf_busy = true;
+        self.pdf_status = "正在處理…".into();
+        let (tx, rx) = mpsc::channel();
+        self.pdf_rx = Some(rx);
+        std::thread::spawn(move || {
+            let msg = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&cancel)))
+                .unwrap_or_else(|_| "處理 PDF 時發生錯誤，程式仍可繼續使用。".into());
+            let _ = tx.send(msg);
+        });
+    }
+
+    fn ui_pdf(&mut self, ui: &mut egui::Ui) {
+        ui.heading("PDF 工具");
+        ui.label("全部在這台電腦處理，不會連上網路。結果一律另存新檔，不會覆蓋原檔。");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("加入選取的掃描檔").clicked() {
+                if let Some(i) = self.selected {
+                    if let Some(scan) = self.scans.get(i) {
+                        if !self.pdf_files.iter().any(|p| p == &scan.path) {
+                            self.pdf_files.push(scan.path.clone());
                         }
-                    });
-                    let cats = files::list_categories(&self.cfg.scan_folder);
-                    cols[1].horizontal_wrapped(|ui| {
-                        for cat in cats {
-                            if cat.is_empty() {
-                                continue;
-                            }
-                            if ui.button(format!("移到 {cat}")).clicked() {
-                                let dir = self.cfg.scan_folder.join(&cat);
-                                if let Err(e) = files::move_scan(&scan.path, &dir) {
-                                    self.status = e.message;
-                                } else {
-                                    self.reload_scans();
-                                }
-                            }
+                    }
+                }
+            }
+            if ui.button("加入檔案").clicked() {
+                if let Some(files) = rfd::FileDialog::new().pick_files() {
+                    for file in files {
+                        if !self.pdf_files.iter().any(|p| p == &file) {
+                            self.pdf_files.push(file);
+                        }
+                    }
+                }
+            }
+            if ui.button("清空清單").clicked() {
+                self.pdf_files.clear();
+            }
+        });
+        let mut remove = None;
+        let mut swap = None;
+        for (i, path) in self.pdf_files.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(path.file_name().and_then(|s| s.to_str()).unwrap_or(""));
+                if ui.button("上移").clicked() && i > 0 {
+                    swap = Some(i);
+                }
+                if ui.button("移除").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = swap {
+            self.pdf_files.swap(i, i - 1);
+        }
+        if let Some(i) = remove {
+            self.pdf_files.remove(i);
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("頁碼範圍");
+            ui.text_edit_singleline(&mut self.pdf_range);
+            ui.label("例如 1-3,5,8-10");
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("合併").clicked() {
+                let files = self.pdf_files.clone();
+                let out = self.cfg.scan_folder.join("合併.pdf");
+                self.start_pdf(move |cancel| match stf::pdftools::merge(&files, &out, cancel) {
+                    Ok(path) => format!("已另存 {}", path.display()),
+                    Err(e) => e.message,
+                });
+            }
+            if ui.button("擷取頁面").clicked() {
+                if let Some(src) = self.pdf_files.first().cloned() {
+                    let range = self.pdf_range.clone();
+                    let out = self.cfg.scan_folder.join("擷取.pdf");
+                    self.start_pdf(move |cancel| {
+                        match stf::pdftools::extract(&src, &range, &out, cancel) {
+                            Ok(path) => format!("已另存 {}", path.display()),
+                            Err(e) => e.message,
                         }
                     });
                 }
             }
-            match &self.preview {
-                Some(doc) if doc.error.is_some() => {
-                    cols[1].colored_label(
-                        Color32::from_rgb(160, 40, 40),
-                        doc.error.clone().unwrap_or_default(),
-                    );
-                }
-                Some(doc) if !doc.pages.is_empty() => {
-                    let page_count = doc.pages.len();
-                    cols[1].horizontal(|ui| {
-                        if ui.button("上一頁").clicked() && self.preview_page > 0 {
-                            self.preview_page -= 1;
-                            self.preview_tex = None;
-                        }
-                        ui.label(format!("第 {} / {} 頁", self.preview_page + 1, page_count));
-                        if ui.button("下一頁").clicked() && self.preview_page + 1 < page_count {
-                            self.preview_page += 1;
-                            self.preview_tex = None;
+            if ui.button("每頁各存一檔").clicked() {
+                if let Some(src) = self.pdf_files.first().cloned() {
+                    let range = self.pdf_range.clone();
+                    let dir = self.cfg.scan_folder.clone();
+                    self.start_pdf(move |cancel| {
+                        match stf::pdftools::split_each(&src, &range, &dir, cancel) {
+                            Ok(paths) => format!("已另存 {} 個檔案", paths.len()),
+                            Err(e) => e.message,
                         }
                     });
-                    if self.preview_tex.is_none() {
-                        if let Some(page) = doc.pages.get(self.preview_page) {
-                            let image = ColorImage::from_rgba_unmultiplied(
-                                [page.width as usize, page.height as usize],
-                                &page.rgba,
-                            );
-                            self.preview_tex = Some(ctx.load_texture(
-                                "preview",
-                                image,
-                                TextureOptions::LINEAR,
-                            ));
+                }
+            }
+            if ui.button("刪除頁面").clicked() {
+                if let Some(src) = self.pdf_files.first().cloned() {
+                    let range = self.pdf_range.clone();
+                    let out = self.cfg.scan_folder.join("刪頁.pdf");
+                    self.start_pdf(move |cancel| {
+                        match stf::pdftools::delete_pages(&src, &range, &out, cancel) {
+                            Ok(path) => format!("已另存 {}", path.display()),
+                            Err(e) => e.message,
                         }
-                    }
-                    if let Some(tex) = &self.preview_tex {
-                        cols[1].image((tex.id(), tex.size_vec2()));
-                    }
-                }
-                Some(_) => {
-                    cols[1].label("沒有可顯示的預覽。");
-                }
-                None if self.selected.is_some() => {
-                    cols[1].label("正在產生預覽…");
-                }
-                None => {
-                    cols[1].label("請選擇一個掃描檔。");
+                    });
                 }
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("旋轉");
+            ui.radio_value(&mut self.pdf_rotate, 90, "90 度");
+            ui.radio_value(&mut self.pdf_rotate, 180, "180 度");
+            ui.radio_value(&mut self.pdf_rotate, 270, "270 度");
+            if ui.button("旋轉頁面").clicked() {
+                if let Some(src) = self.pdf_files.first().cloned() {
+                    let range = self.pdf_range.clone();
+                    let degrees = self.pdf_rotate;
+                    let out = self.cfg.scan_folder.join("旋轉.pdf");
+                    self.start_pdf(move |cancel| {
+                        match stf::pdftools::rotate(&src, &range, degrees, &out, cancel) {
+                            Ok(path) => format!("已另存 {}", path.display()),
+                            Err(e) => e.message,
+                        }
+                    });
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("圖片轉 PDF");
+            ui.radio_value(&mut self.pdf_page_size, 0, "依圖片");
+            ui.radio_value(&mut self.pdf_page_size, 1, "A4 直向");
+            ui.radio_value(&mut self.pdf_page_size, 2, "A4 橫向");
+            if ui.button("轉成 PDF").clicked() {
+                let files = self.pdf_files.clone();
+                let size = match self.pdf_page_size {
+                    1 => stf::pdftools::PageSize::A4Portrait,
+                    2 => stf::pdftools::PageSize::A4Landscape,
+                    _ => stf::pdftools::PageSize::Image,
+                };
+                let out = self.cfg.scan_folder.join("圖片.pdf");
+                self.start_pdf(move |cancel| {
+                    match stf::pdftools::images_to_pdf(&files, size, &out, cancel) {
+                        Ok(path) => format!("已另存 {}", path.display()),
+                        Err(e) => e.message,
+                    }
+                });
+            }
+        });
+        ui.separator();
+        ui.label("加頁碼");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("格式");
+            ui.text_edit_singleline(&mut self.pdf_format);
+            ui.label("起始號碼");
+            ui.add(egui::DragValue::new(&mut self.pdf_start).range(1..=9999));
+            ui.label("邊距");
+            ui.add(egui::DragValue::new(&mut self.pdf_margin).range(0.0..=120.0));
+            ui.label("字級");
+            ui.add(egui::DragValue::new(&mut self.pdf_font).range(8.0..=72.0));
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (id, label) in [
+                ("top-left", "上左"),
+                ("top-center", "上中"),
+                ("top-right", "上右"),
+                ("bottom-left", "下左"),
+                ("bottom-center", "下中"),
+                ("bottom-right", "下右"),
+            ] {
+                ui.radio_value(&mut self.pdf_position, id.to_string(), label);
+            }
+            if ui.button("加上頁碼").clicked() {
+                if let Some(src) = self.pdf_files.first().cloned() {
+                    let range = self.pdf_range.clone();
+                    let start = self.pdf_start;
+                    let format = self.pdf_format.clone();
+                    let position = self.pdf_position.clone();
+                    let margin = self.pdf_margin;
+                    let font = self.pdf_font;
+                    let out = self.cfg.scan_folder.join("頁碼.pdf");
+                    self.start_pdf(move |cancel| {
+                        match stf::pdftools::add_page_numbers(
+                            &src, &range, start, &format, &position, margin, font, &out, cancel,
+                        ) {
+                            Ok(path) => format!("已另存 {}", path.display()),
+                            Err(e) => e.message,
+                        }
+                    });
+                }
+            }
+        });
+        ui.separator();
+        ui.label("轉黑白。轉換後文字不能再選取。");
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut self.pdf_pure, false, "灰階");
+            ui.radio_value(&mut self.pdf_pure, true, "純黑白");
+            ui.label("門檻");
+            ui.add(egui::DragValue::new(&mut self.pdf_threshold).range(0..=255));
+            ui.radio_value(&mut self.pdf_dpi, 150, "150 DPI");
+            ui.radio_value(&mut self.pdf_dpi, 200, "200 DPI");
+            ui.radio_value(&mut self.pdf_dpi, 300, "300 DPI");
+            if ui.button("轉成黑白").clicked() {
+                if let Some(src) = self.pdf_files.first().cloned() {
+                    let pure = self.pdf_pure;
+                    let threshold = self.pdf_threshold;
+                    let dpi = self.pdf_dpi;
+                    let out = self.cfg.scan_folder.join("黑白.pdf");
+                    self.start_pdf(move |cancel| {
+                        match stf::pdftools::to_black_white(&src, pure, threshold, dpi, &out, cancel)
+                        {
+                            Ok(path) => format!("已另存 {}", path.display()),
+                            Err(e) => e.message,
+                        }
+                    });
+                }
+            }
+        });
+        if self.pdf_busy {
+            ui.label("正在背景處理，收件仍繼續。");
+            if ui.button("取消").clicked() {
+                if let Some(flag) = &self.pdf_cancel {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+        if !self.pdf_status.is_empty() {
+            ui.label(&self.pdf_status);
+        }
     }
 
     fn ui_receive(&mut self, ui: &mut egui::Ui) {
@@ -718,6 +1206,13 @@ impl StfApp {
             self.cfg.ftp_pasv_start, self.cfg.ftp_pasv_end
         ));
 
+        ui.separator();
+        ui.heading("畫面配色");
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.cfg.theme, "system".into(), "跟隨系統");
+            ui.radio_value(&mut self.cfg.theme, "light".into(), "淺色");
+            ui.radio_value(&mut self.cfg.theme, "dark".into(), "深色");
+        });
         ui.separator();
         ui.heading("開機與連線檢查");
         ui.checkbox(
@@ -1261,6 +1756,43 @@ fn password_row(
     });
 }
 
+fn format_size(size: u64) -> String {
+    if size >= 1024 * 1024 {
+        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
+    } else if size >= 1024 {
+        format!("{:.0} KB", size as f64 / 1024.0)
+    } else {
+        format!("{size} B")
+    }
+}
+
+fn ellipsize_name(name: &str, width: f32, ui: &egui::Ui) -> String {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let full = ui.fonts(|f| f.layout_no_wrap(name.to_string(), font.clone(), Color32::WHITE).size().x);
+    if full <= width {
+        return name.to_string();
+    }
+    let ext = std::path::Path::new(name)
+        .extension()
+        .map(|s| format!(".{}", s.to_string_lossy()))
+        .unwrap_or_default();
+    let stem = name.strip_suffix(&ext).unwrap_or(name);
+    let mut chars: Vec<char> = stem.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let candidate = format!("{}…{}", chars.iter().collect::<String>(), ext);
+        let w = ui.fonts(|f| {
+            f.layout_no_wrap(candidate.clone(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        });
+        if w <= width {
+            return candidate;
+        }
+    }
+    format!("…{ext}")
+}
+
 fn password_for_display(password: &str, hide: bool) -> String {
     if hide {
         "（畫面截圖不顯示密碼）".into()
@@ -1345,7 +1877,13 @@ fn icon_rgba() -> Vec<u8> {
 pub fn run_gui(cfg: AppConfig, start_hidden: bool, instance: InstanceGuard) -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1180.0, 760.0])
+        .with_min_inner_size([760.0, 520.0])
         .with_title("StF 掃描到資料夾");
+    if let Ok(scale) = std::env::var("STF_WINDOW") {
+        if scale == "narrow" {
+            viewport = viewport.with_inner_size([760.0, 520.0]);
+        }
+    }
     if start_hidden {
         viewport = viewport.with_visible(false);
     }

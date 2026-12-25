@@ -14,6 +14,8 @@ StF 第三方元件授權摘要
 - serde / serde_json：MIT OR Apache-2.0
 - chrono：MIT OR Apache-2.0
 - windows / windows-sys：MIT OR Apache-2.0
+- lopdf：MIT
+- fontdue：MIT OR Apache-2.0 OR Zlib
 - Noto Sans TC：SIL Open Font License 1.1，見 OFL.txt
 
 以上授權都允許在本程式中再散布。

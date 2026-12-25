@@ -42,6 +42,18 @@ pub struct AppConfig {
     pub interval_check_enabled: bool,
     #[serde(default = "default_interval_minutes")]
     pub interval_check_minutes: u32,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_split")]
+    pub list_split: f32,
+}
+
+fn default_theme() -> String {
+    "system".into()
+}
+
+fn default_split() -> f32 {
+    0.46
 }
 
 fn default_interval_minutes() -> u32 {
@@ -74,6 +86,8 @@ impl Default for AppConfig {
             copiers: Vec::new(),
             interval_check_enabled: false,
             interval_check_minutes: 5,
+            theme: "system".into(),
+            list_split: 0.46,
         }
     }
 }

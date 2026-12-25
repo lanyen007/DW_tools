@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $exe = $env:STF_EXE
+if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { throw 'StF.exe is missing, screenshots cannot run' }
 $out = $env:STF_SHOT_DIR
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $root = Join-Path $env:RUNNER_TEMP 'StF 畫面'
@@ -57,6 +58,42 @@ cmd /c "net share SCAN /delete /y" | Out-Null
 $reuseShot = Join-Path $out '07-receive-reuse.png'
 if (-not (Test-Path -LiteralPath $reuseShot)) { throw 'missing screenshot 07-receive-reuse.png' }
 if ((Get-Item -LiteralPath $reuseShot).Length -lt 1000) { throw 'reuse screenshot too small' }
+
+function Capture-Page([string]$Name, [string]$Page, [string]$Theme, [string]$Window) {
+  $shotData = Join-Path $root ("shot-" + $Name)
+  New-Item -ItemType Directory -Path $shotData -Force | Out-Null
+  $psiN = New-Object System.Diagnostics.ProcessStartInfo
+  $psiN.FileName = $exe
+  $psiN.UseShellExecute = $false
+  $psiN.RedirectStandardError = $true
+  $psiN.Environment['STF_DATA_DIR'] = $shotData
+  $psiN.Environment['STF_SCAN_FOLDER'] = $scans
+  $psiN.Environment['STF_DEMO'] = '1'
+  $psiN.Environment['STF_CI_SCREENSHOTS'] = $out
+  $psiN.Environment['STF_SHOT_ONE'] = $Name
+  $psiN.Environment['STF_UI_PAGE'] = $Page
+  $psiN.Environment['STF_THEME'] = $Theme
+  if ($Window) { $psiN.Environment['STF_WINDOW'] = $Window }
+  $procN = [System.Diagnostics.Process]::Start($psiN)
+  if (-not $procN.WaitForExit(60000)) {
+    $procN.Kill()
+    throw "screenshot $Name did not finish"
+  }
+  $path = Join-Path $out $Name
+  if (-not (Test-Path -LiteralPath $path)) { throw "missing screenshot $Name" }
+  if ((Get-Item -LiteralPath $path).Length -lt 1000) { throw "screenshot too small: $Name" }
+}
+
+Capture-Page '08-receive-light.png' 'receive' 'light' ''
+Capture-Page '09-pdf-light.png' 'pdf' 'light' ''
+Capture-Page '10-pdf-dark.png' 'pdf' 'dark' ''
+Capture-Page '11-main-narrow.png' 'main' 'light' 'narrow'
+Capture-Page '12-main-dark.png' 'main' 'dark' ''
+$env:STF_UI_SCALE = '1.25'
+Capture-Page '13-main-scale-125.png' 'main' 'light' ''
+$env:STF_UI_SCALE = '1.5'
+Capture-Page '14-main-scale-150.png' 'main' 'light' ''
+Remove-Item Env:STF_UI_SCALE -ErrorAction SilentlyContinue
 
 # Confirm Traditional Chinese can be drawn with a font that ships on Windows.
 $fontCheck = Join-Path $out '04-chinese-font.png'

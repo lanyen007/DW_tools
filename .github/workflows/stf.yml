@@ -86,7 +86,8 @@ jobs:
           pwsh -File .\ci\health.ps1
 
       - name: Start exe and capture screenshots
-        timeout-minutes: 5
+        if: always()
+        timeout-minutes: 8
         run: |
           $ErrorActionPreference = 'Stop'
           $env:STF_EXE = (Resolve-Path 'dist\StF\StF.exe').Path

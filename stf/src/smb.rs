@@ -160,6 +160,76 @@ pub fn undo_share() -> Result<()> {
     }
 }
 
+/// Create a temporary local account with the given password and report the Windows status.
+/// The account is deleted before returning. Used by CI to compare password-policy cases.
+pub fn probe_password(user: &str, password: &str) -> u32 {
+    #[cfg(windows)]
+    {
+        delete_local_user(user);
+        let added = add_user_raw(user, password);
+        if added == 0 {
+            delete_local_user(user);
+            return 0;
+        }
+        // Also try the long-password path: create with a short password, then set the real one.
+        let short = "Aa1#probe9";
+        let created = add_user_raw(user, short);
+        if created != 0 {
+            return added;
+        }
+        let set = set_password_raw(user, password);
+        delete_local_user(user);
+        if set == 0 { 0 } else { set }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (user, password);
+        1
+    }
+}
+
+#[cfg(windows)]
+fn add_user_raw(user: &str, password: &str) -> u32 {
+    use windows_sys::Win32::NetworkManagement::NetManagement::{
+        NetUserAdd, UF_DONT_EXPIRE_PASSWD, UF_NORMAL_ACCOUNT, UF_SCRIPT, USER_INFO_1, USER_PRIV_USER,
+    };
+    let mut name = wide(user);
+    let mut pass = wide(password);
+    let mut comment = wide("StF probe");
+    let info = USER_INFO_1 {
+        usri1_name: name.as_mut_ptr(),
+        usri1_password: pass.as_mut_ptr(),
+        usri1_password_age: 0,
+        usri1_priv: USER_PRIV_USER,
+        usri1_home_dir: std::ptr::null_mut(),
+        usri1_comment: comment.as_mut_ptr(),
+        usri1_flags: UF_SCRIPT | UF_DONT_EXPIRE_PASSWD | UF_NORMAL_ACCOUNT,
+        usri1_script_path: std::ptr::null_mut(),
+    };
+    let mut parm = 0u32;
+    unsafe { NetUserAdd(std::ptr::null(), 1, &info as *const USER_INFO_1 as *const u8, &mut parm) }
+}
+
+#[cfg(windows)]
+fn set_password_raw(user: &str, password: &str) -> u32 {
+    use windows_sys::Win32::NetworkManagement::NetManagement::{NetUserSetInfo, USER_INFO_1003};
+    let name = wide(user);
+    let mut pass = wide(password);
+    let info = USER_INFO_1003 {
+        usri1003_password: pass.as_mut_ptr(),
+    };
+    let mut parm = 0u32;
+    unsafe {
+        NetUserSetInfo(
+            std::ptr::null(),
+            name.as_ptr(),
+            1003,
+            &info as *const USER_INFO_1003 as *const u8,
+            &mut parm,
+        )
+    }
+}
+
 pub fn lanman_running() -> bool {
     let query = Command::new("sc").args(["query", "LanmanServer"]).output();
     match query {

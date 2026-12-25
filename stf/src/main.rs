@@ -47,6 +47,17 @@ fn main() {
         println!("SMB_SETUP_OK");
         return;
     }
+    if args.iter().any(|a| a == "--probe-password") {
+        attach_console();
+        let user = arg_value(&args, "--probe-password").unwrap_or_default();
+        let pass = arg_value(&args, "--password").unwrap_or_default();
+        let code = smb::probe_password(&user, &pass);
+        println!("PROBE_STATUS {code}");
+        if code != 0 {
+            std::process::exit(2);
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--print-defaults") {
         attach_console();
         let cfg = AppConfig::default();
@@ -162,8 +173,12 @@ fn main() {
     let start_hidden = args.iter().any(|a| a == "--from-startup")
         && env::var("STF_CI_SCREENSHOTS").is_err();
     if let Err(e) = gui::run_gui(cfg, start_hidden, instance) {
+        let message = format!(
+            "無法開啟 StF 視窗。這台電腦沒有可用的顯示方式，已試過硬體繪圖、軟體繪圖和舊式 OpenGL。\n\n{e}"
+        );
+        show_error(&message);
         attach_console();
-        eprintln!("無法開啟視窗：{e}");
+        eprintln!("{message}");
         std::process::exit(1);
     }
 }
@@ -278,6 +293,25 @@ fn cli_write_test_config() -> stf::Result<()> {
 
 fn arg_value(args: &[String], key: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == key).map(|w| w[1].clone())
+}
+
+fn show_error(message: &str) {
+    #[cfg(windows)]
+    unsafe {
+        let text: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+        let title: Vec<u16> = "StF 掃描到資料夾\0".encode_utf16().collect();
+        windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            windows_sys::Win32::UI::WindowsAndMessaging::MB_OK
+                | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = message;
+    }
 }
 
 fn attach_console() {

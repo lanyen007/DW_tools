@@ -1887,15 +1887,30 @@ pub fn run_gui(cfg: AppConfig, start_hidden: bool, instance: InstanceGuard) -> e
     if start_hidden {
         viewport = viewport.with_visible(false);
     }
-    let options = eframe::NativeOptions {
-        viewport,
-        renderer: eframe::Renderer::Wgpu,
-        hardware_acceleration: eframe::HardwareAcceleration::Preferred,
-        ..Default::default()
-    };
-    eframe::run_native(
-        "StF 掃描到資料夾",
-        options,
-        Box::new(move |cc| Ok(Box::new(StfApp::new(cc, cfg, Some(instance), start_hidden)))),
-    )
+    let _instance = instance;
+    let attempts = [
+        (eframe::Renderer::Wgpu, eframe::HardwareAcceleration::Preferred),
+        (eframe::Renderer::Wgpu, eframe::HardwareAcceleration::Off),
+        (eframe::Renderer::Glow, eframe::HardwareAcceleration::Preferred),
+        (eframe::Renderer::Glow, eframe::HardwareAcceleration::Off),
+    ];
+    let mut last = String::new();
+    for (renderer, accel) in attempts {
+        let options = eframe::NativeOptions {
+            viewport: viewport.clone(),
+            renderer,
+            hardware_acceleration: accel,
+            ..Default::default()
+        };
+        let cfg2 = cfg.clone();
+        match eframe::run_native(
+            "StF 掃描到資料夾",
+            options,
+            Box::new(move |cc| Ok(Box::new(StfApp::new(cc, cfg2, None, start_hidden)))),
+        ) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(eframe::Error::AppCreation(last.into()))
 }

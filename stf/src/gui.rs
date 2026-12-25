@@ -585,7 +585,12 @@ impl eframe::App for StfApp {
 
         egui::CentralPanel::default().show(ctx, |ui| match self.page {
             Page::Main => self.ui_main(ui),
-            Page::Receive => self.ui_receive(ui),
+            Page::Receive => {
+                egui::ScrollArea::vertical()
+                    .id_salt("receive-page")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.ui_receive(ui));
+            }
             Page::SetupRicoh => self.ui_setup(ui, Brand::Ricoh),
             Page::SetupSharp => self.ui_setup(ui, Brand::Sharp),
             Page::SetupFuji => self.ui_setup(ui, Brand::Fuji),

@@ -99,9 +99,17 @@ try {
   if ($setup -notlike '*SMB_SETUP_OK*') { throw "C share setup failed`n$setup" }
   $unc = '\\localhost\StFDiskShare'
   cmd /c "net use $unc /delete /y" | Out-Null
-  cmd /c "net use $unc /user:Scan.Disk BlueRiver#9" | Out-Null
+  $mapped = cmd /c "net use $unc /user:Scan.Disk BlueRiver#9" | Out-String
+  Write-Host $mapped
   if ($LASTEXITCODE -ne 0) { throw 'could not open the C share' }
-  Set-Content -LiteralPath (Join-Path $unc 'from-c.txt') -Value 'ok' -Encoding ASCII
+  try {
+    Set-Content -LiteralPath (Join-Path $unc 'from-c.txt') -Value 'ok' -Encoding ASCII
+  } catch {
+    Write-Host 'C_SHARE_ACL'
+    icacls $cFolder | Out-Host
+    Get-SmbShareAccess -Name 'StFDiskShare' | Out-Host
+    throw
+  }
   if (-not (Test-Path -LiteralPath (Join-Path $cFolder 'from-c.txt'))) { throw 'could not write through the C share' }
   cmd /c "net use $unc /delete /y" | Out-Null
   Write-Host 'C_SHARE_WRITE_OK'

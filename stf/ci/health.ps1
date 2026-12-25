@@ -92,13 +92,23 @@ try {
 
   # A burst of address changes must become exactly one check.
   # Do not add addresses to the runner's primary adapter. A static address there can drop DHCP and disconnect the job.
-  $loop = Get-NetIPInterface -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -like '*Loopback*' } | Select-Object -First 1
-  if (-not $loop) { throw 'no loopback interface for the network-change test' }
+  $adapter = Get-NetAdapter | Where-Object { $_.InterfaceDescription -like '*KM-TEST*' } | Select-Object -First 1
+  if (-not $adapter) {
+    pnputil /add-driver "$env:windir\inf\netloop.inf" /install | Out-Host
+    $deadlineAdapter = (Get-Date).AddSeconds(20)
+    while (-not $adapter -and (Get-Date) -lt $deadlineAdapter) {
+      Start-Sleep -Milliseconds 500
+      $adapter = Get-NetAdapter | Where-Object { $_.InterfaceDescription -like '*KM-TEST*' } | Select-Object -First 1
+    }
+  }
+  if (-not $adapter) { throw 'could not create a test-only network adapter' }
+  if ($adapter.Status -ne 'Up') { Enable-NetAdapter -Name $adapter.Name -Confirm:$false }
+  Write-Host "TEST_ADAPTER $($adapter.Name)"
   $before = (Check-Lines).Count
   $addStarted = Get-Date
-  New-NetIPAddress -InterfaceIndex $loop.InterfaceIndex -IPAddress '10.255.254.21' -PrefixLength 32 -ErrorAction Stop | Out-Null
-  New-NetIPAddress -InterfaceIndex $loop.InterfaceIndex -IPAddress '10.255.254.22' -PrefixLength 32 -ErrorAction Stop | Out-Null
-  Write-Host ("LOOPBACK_ADDRESS_ADDED ms=" + [int]((Get-Date) - $addStarted).TotalMilliseconds)
+  New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.21' -PrefixLength 32 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+  New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.22' -PrefixLength 32 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+  Write-Host ("TEST_ADDRESS_ADDED ms=" + [int]((Get-Date) - $addStarted).TotalMilliseconds)
   $deadline = (Get-Date).AddSeconds(15)
   do {
     Start-Sleep -Milliseconds 300

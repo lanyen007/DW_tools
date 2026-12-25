@@ -28,6 +28,31 @@ function Remove-TestShare([string]$Name) {
   cmd /c "net share $Name /delete /y" | Out-Null
 }
 
+function Set-CiPasswordComplexity([int]$Value) {
+  $inf = Join-Path $root 'complexity.inf'
+  $text = @"
+[Unicode]
+Unicode=yes
+[Version]
+signature="`$CHICAGO`$"
+Revision=1
+[System Access]
+MinimumPasswordLength = 0
+PasswordComplexity = $Value
+"@
+  Set-Content -LiteralPath $inf -Value $text -Encoding Unicode
+  $db = Join-Path $root 'stf-policy.sdb'
+  $log = Join-Path $root 'secedit.log'
+  $proc = Start-Process -FilePath 'secedit.exe' -ArgumentList @('/configure', '/db', $db, '/cfg', $inf, '/areas', 'SECURITYPOLICY', '/log', $log) -Wait -PassThru -NoNewWindow
+  Write-Host "SECEDIT_EXIT $($proc.ExitCode) value=$Value"
+  if ($proc.ExitCode -ne 0) {
+    if (Test-Path -LiteralPath $log) {
+      Get-Content -LiteralPath $log -Tail 30 | ForEach-Object { Write-Host $_ }
+    }
+    throw "secedit configure failed with $($proc.ExitCode)"
+  }
+}
+
 # Fresh settings use the requested defaults. The password itself is not printed.
 $data = Join-Path $root 'fresh-data'
 New-Item -ItemType Directory -Path $data -Force | Out-Null
@@ -206,11 +231,7 @@ public class StFLogon2 {
     if (Get-SmbShare -Name 'SCAN' -ErrorAction SilentlyContinue) { throw 'refused default setup left the SCAN share' }
     Write-Host 'POLICY_REFUSAL_OK'
     # Disposable CI runner only. The product itself never changes password policy.
-    (Get-Content -LiteralPath $export) -replace 'PasswordComplexity\s*=\s*1', 'PasswordComplexity = 0' |
-      Set-Content -LiteralPath $export -Encoding Unicode
-    secedit /configure /db (Join-Path $root 'stf-policy.sdb') /cfg $export /areas SECURITYPOLICY | Out-Null
-    Write-Host "SECEDIT_EXIT $LASTEXITCODE"
-    if ($LASTEXITCODE -ne 0) { throw "secedit configure failed with $LASTEXITCODE" }
+    Set-CiPasswordComplexity 0
     $verify = Join-Path $root 'policy-verify.inf'
     secedit /export /cfg $verify | Out-Null
     $applied = (Select-String -LiteralPath $verify -Pattern 'PasswordComplexity\s*=' | Select-Object -First 1).Line
@@ -242,10 +263,7 @@ public class StFLogon2 {
       if ($undoDefault.Text -notlike '*SMB_UNDO_OK*') { throw 'could not undo the default share' }
       Write-Host 'DEFAULT_CREATE_OK'
     } finally {
-      (Get-Content -LiteralPath $export) -replace 'PasswordComplexity\s*=\s*0', 'PasswordComplexity = 1' |
-        Set-Content -LiteralPath $export -Encoding Unicode
-      secedit /configure /db (Join-Path $root 'stf-policy.sdb') /cfg $export /areas SECURITYPOLICY | Out-Null
-      Write-Host "SECEDIT_RESTORE_EXIT $LASTEXITCODE"
+      Set-CiPasswordComplexity 1
     }
   } else {
     if ($attempt.Text -notlike '*SMB_SETUP_OK*') { throw "default setup output was unexpected`n$($attempt.Text)" }

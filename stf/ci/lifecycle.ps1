@@ -97,8 +97,13 @@ function Wait-Window($proc, [int]$Seconds) {
 
 function Read-Frame {
   $path = Join-Path $data 'gui-frame.txt'
-  if (-not (Test-Path -LiteralPath $path)) { return 0 }
-  return [int]((Get-Content -LiteralPath $path -Raw).Trim())
+  for ($attempt = 0; $attempt -lt 8; $attempt++) {
+    if (-not (Test-Path -LiteralPath $path)) { Start-Sleep -Milliseconds 50; continue }
+    $text = Get-Content -LiteralPath $path -Raw -ErrorAction SilentlyContinue
+    if ($null -ne $text -and $text.Trim() -match '^\d+$') { return [int]$text.Trim() }
+    Start-Sleep -Milliseconds 50
+  }
+  return 0
 }
 
 function Hide-Main([int]$Seconds) {

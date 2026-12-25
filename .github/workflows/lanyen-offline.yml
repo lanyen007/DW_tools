@@ -346,12 +346,15 @@ jobs:
           } finally {
             Remove-Printer -Name $queue -ErrorAction SilentlyContinue
             Remove-PrinterDriver -Name $model -ErrorAction SilentlyContinue
-            $enum = & pnputil.exe /enum-drivers | Out-String
-            $published = [regex]::Matches($enum, 'Published Name:\s+(oem\d+\.inf)[\s\S]*?Original Name:\s+sf0bmenu\.inf')
-            foreach ($m in $published) {
-              $oem = $m.Groups[1].Value
-              Write-Diag "CLEANUP delete $oem"
-              & pnputil.exe /delete-driver $oem /uninstall /force | Out-String | Write-Host
+            $enumLines = & pnputil.exe /enum-drivers
+            $current = $null
+            foreach ($line in $enumLines) {
+              if ($line -match 'Published Name:\s+(oem\d+\.inf)') { $current = $Matches[1] }
+              if ($current -and $line -match 'Original Name:\s+sf0bmenu\.inf') {
+                Write-Diag "CLEANUP delete $current"
+                & pnputil.exe /delete-driver $current /uninstall | Out-String | Write-Host
+                $current = $null
+              }
             }
           }
           $keep = Join-Path $env:GITHUB_WORKSPACE 'lanyen-ci-logs'

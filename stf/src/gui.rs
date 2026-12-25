@@ -524,7 +524,10 @@ impl eframe::App for StfApp {
                 "receive" => Page::Receive,
                 "pdf" => Page::Pdf,
                 "setup-ricoh" => Page::SetupRicoh,
+                "setup-sharp" => Page::SetupSharp,
+                "setup-fuji" => Page::SetupFuji,
                 "health" => Page::Health,
+                "help" => Page::Help,
                 "preview" => {
                     self.reload_scans();
                     if let Some(index) = self.scans.iter().position(|scan| scan.name == "範例掃描-合約.pdf") {
@@ -694,8 +697,8 @@ impl StfApp {
             ui.label("掃描檔");
         });
         let width = ui.available_width();
-        let show_date = width >= 280.0;
-        let show_size = width >= 300.0;
+        let show_date = width >= 220.0;
+        let show_size = width >= 250.0;
         let show_folder = width >= 520.0;
         let date_w = 112.0;
         let size_w = 58.0;
@@ -723,6 +726,7 @@ impl StfApp {
         egui::ScrollArea::vertical()
             .id_salt("scan-list")
             .auto_shrink([false, false])
+            .max_height(ui.available_height())
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 ui.set_max_width(width);
@@ -920,18 +924,38 @@ impl StfApp {
                     }
                     .max(0.05);
                     let size = native * scale;
+                    let pane = ui.available_size();
                     egui::ScrollArea::both()
                         .id_salt("preview-scroll")
                         .auto_shrink([false, false])
+                        .max_height(pane.y)
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                         .show(ui, |ui| {
-                            let pad_x = ((avail.x - size.x) / 2.0).max(0.0);
-                            let pad_y = ((avail.y - size.y) / 2.0).max(0.0);
-                            ui.add_space(pad_y);
-                            ui.horizontal(|ui| {
-                                ui.add_space(pad_x);
-                                ui.image((tex.id(), size));
-                            });
+                            let backdrop = if ui.visuals().dark_mode {
+                                Color32::from_rgb(36, 36, 36)
+                            } else {
+                                Color32::from_rgb(228, 228, 228)
+                            };
+                            let frame = egui::vec2(pane.x.max(size.x), pane.y.max(size.y));
+                            let (area, _) = ui.allocate_exact_size(frame, egui::Sense::hover());
+                            ui.painter().rect_filled(area, 0.0, backdrop);
+                            let pad_x = ((frame.x - size.x) / 2.0).max(0.0);
+                            let pad_y = ((frame.y - size.y) / 2.0).max(0.0);
+                            let image_rect = egui::Rect::from_min_size(
+                                area.min + egui::vec2(pad_x, pad_y),
+                                size,
+                            );
+                            ui.painter().image(
+                                tex.id(),
+                                image_rect,
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                            ui.painter().rect_stroke(
+                                image_rect,
+                                0.0,
+                                egui::Stroke::new(1.0_f32, Color32::from_rgb(120, 120, 120)),
+                            );
                         });
                 }
             }
@@ -997,6 +1021,10 @@ impl StfApp {
             visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(70, 70, 70));
         }
         ctx.set_visuals(visuals);
+        ctx.style_mut(|style| {
+            style.spacing.scroll = egui::style::ScrollStyle::solid();
+            style.spacing.scroll.bar_width = 10.0;
+        });
     }
 
     fn poll_pdf(&mut self) {
@@ -2226,9 +2254,13 @@ impl StfApp {
 }
 
 fn scroll_page(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let top = ui.next_widget_position().y;
+    let bottom = ui.clip_rect().bottom().min(ui.max_rect().bottom());
+    let max_h = (bottom - top).max(48.0);
     egui::ScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
+        .max_height(max_h)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .show(ui, add);
 }

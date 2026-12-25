@@ -97,6 +97,7 @@ function Capture-Page([string]$Name, [string]$Page, [string]$Theme, [string]$Win
   $psi.Environment['STF_SHOT_HOLD'] = '1'
   $psi.Environment['STF_UI_PAGE'] = $Page
   $psi.Environment['STF_THEME'] = $Theme
+  $psi.Environment['STF_CI_SCREENSHOTS'] = $shotData
   if ($Window) { $psi.Environment['STF_WINDOW'] = $Window }
   if ($Scale) { $psi.Environment['STF_UI_SCALE'] = $Scale }
   $proc = [System.Diagnostics.Process]::Start($psi)
@@ -127,6 +128,7 @@ $psi2.Environment['STF_DATA_DIR'] = $reuseData
 $psi2.Environment['STF_SCAN_FOLDER'] = $reuseFolder
 $psi2.Environment['STF_SHOT_HOLD'] = '1'
 $psi2.Environment['STF_UI_PAGE'] = 'receive'
+$psi2.Environment['STF_CI_SCREENSHOTS'] = $reuseData
 $p2 = [System.Diagnostics.Process]::Start($psi2)
 try {
   Save-Window $p2 (Join-Path $out '07-receive-reuse.png') $reuseData
@@ -142,6 +144,8 @@ Capture-Page '11-main-narrow.png' 'main' 'light' 'narrow' ''
 Capture-Page '12-main-dark.png' 'main' 'dark' '' ''
 Capture-Page '13-main-scale-125.png' 'main' 'light' '' '1.25'
 Capture-Page '14-main-scale-150.png' 'main' 'light' '' '1.5'
+Capture-Page '15-pdf-narrow.png' 'pdf' 'light' 'narrow' ''
+Capture-Page '16-help.png' 'help' 'light' 'narrow' ''
 
 $fontCheck = Join-Path $out '04-chinese-font.png'
 $bmp = New-Object System.Drawing.Bitmap 640, 120

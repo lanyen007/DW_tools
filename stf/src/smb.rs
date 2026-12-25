@@ -14,6 +14,8 @@ pub struct SmbState {
     pub created_share: bool,
     pub created_firewall: bool,
     pub granted_acl: bool,
+    #[serde(default)]
+    pub reused: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +41,10 @@ fn save_state(state: &SmbState) -> Result<()> {
     crate::paths::ensure_data_dir()?;
     std::fs::write(state_path(), serde_json::to_string_pretty(state)?)?;
     Ok(())
+}
+
+pub fn save_reused_state(state: &SmbState) -> Result<()> {
+    save_state(state)
 }
 
 pub fn is_admin() -> bool {
@@ -132,17 +138,18 @@ pub fn undo_share() -> Result<()> {
         let Some(state) = load_state() else {
             return Err(StfError::new("沒有由 StF 建立的共用紀錄可以復原。"));
         };
-        if state.created_share {
+        // A share or account that was already on the computer is left untouched.
+        if state.created_share && !state.reused {
             let _ = Command::new("net")
                 .args(["share", &state.share, "/delete", "/y"])
                 .status();
         }
-        if state.granted_acl {
+        if state.granted_acl && !state.reused {
             let _ = Command::new("icacls")
                 .args([&state.folder, "/remove", &state.user])
                 .status();
         }
-        if state.created_user {
+        if state.created_user && !state.reused {
             delete_local_user(&state.user);
         }
         if state.created_firewall {
@@ -353,10 +360,8 @@ fn account_error(status: u32, prefix: &str) -> StfError {
         "使用者名稱不符合 Windows 規則。"
     } else if status == NERR_UserExists {
         "這個名稱已經有帳戶。請改用另一個名稱。"
-    } else if status == NERR_PasswordTooShort || status == NERR_PasswordTooLong {
-        "密碼不符合這台電腦的 Windows 密碼原則。請改用符合長度與複雜度要求的密碼。"
-    } else if status == 86 || status == 1325 {
-        "密碼不符合這台電腦的 Windows 密碼原則。請改用符合長度與複雜度要求的密碼。"
+    } else if status == NERR_PasswordTooShort || status == NERR_PasswordTooLong || status == 86 || status == 1325 {
+        "這組密碼不符合這台電腦的 Windows 密碼原則。可能是長度不夠，或缺少大寫、小寫、數字、符號其中幾類。請換一組密碼。StF 不會更改電腦的密碼原則。"
     } else if status == NERR_PasswordHistConflict {
         "這個密碼最近用過，Windows 不接受。請換一個密碼。"
     } else if status == NERR_PasswordFilterError {
@@ -386,7 +391,9 @@ fn grant_folder(folder: &Path, user: &str) -> Result<()> {
 #[cfg(windows)]
 fn create_share(folder: &Path, share: &str, user: &str) -> Result<()> {
     if share_exists(share) {
-        let _ = Command::new("net").args(["share", share, "/delete", "/y"]).status();
+        return Err(StfError::new(format!(
+            "共用「{share}」已經存在。StF 不會刪除或改寫原有的共用。若要沿用，請在接收設定選擇它。"
+        )));
     }
     let share_arg = format!("{share}={}", folder.display());
     let grant = format!("/GRANT:{user},FULL");

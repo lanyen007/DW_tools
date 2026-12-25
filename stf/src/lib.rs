@@ -17,6 +17,7 @@ pub mod samples;
 pub mod services;
 pub mod secrets;
 pub mod sftp;
+pub mod shares;
 pub mod smb;
 pub mod watch;
 

@@ -52,18 +52,18 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             scan_folder: paths::default_scan_folder(),
-            smb_share: "StFScan".into(),
-            smb_user: "StFScan".into(),
+            smb_share: "SCAN".into(),
+            smb_user: "scanner".into(),
             smb_password_blob: String::new(),
             smb_ready: false,
             sftp_enabled: false,
             sftp_port: 22,
-            sftp_user: "stfscan".into(),
+            sftp_user: "scanner".into(),
             sftp_password_blob: String::new(),
             sftp_legacy_algorithms: false,
             ftp_enabled: false,
             ftp_port: 21,
-            ftp_user: "stfscan".into(),
+            ftp_user: "scanner".into(),
             ftp_password_blob: String::new(),
             ftp_pasv_start: 50000,
             ftp_pasv_end: 50100,
@@ -76,6 +76,12 @@ impl Default for AppConfig {
             interval_check_minutes: 5,
         }
     }
+}
+
+/// First-use password. It is filled into the form only when no settings file exists.
+/// It is never written to the settings file in plain text.
+pub fn default_password() -> &'static str {
+    "scanner1234"
 }
 
 impl AppConfig {

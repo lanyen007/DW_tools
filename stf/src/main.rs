@@ -47,6 +47,45 @@ fn main() {
         println!("SMB_SETUP_OK");
         return;
     }
+    if args.iter().any(|a| a == "--print-defaults") {
+        attach_console();
+        let cfg = AppConfig::default();
+        println!("share={}", cfg.smb_share);
+        println!("user={}", cfg.smb_user);
+        println!("sftp_user={}", cfg.sftp_user);
+        println!("ftp_user={}", cfg.ftp_user);
+        println!("ftp_enabled={}", cfg.ftp_enabled);
+        return;
+    }
+    if args.iter().any(|a| a == "--list-shares") {
+        attach_console();
+        for share in stf::shares::list_user_shares() {
+            println!(
+                "{}|{}|{}",
+                share.name,
+                share.path,
+                share.writers.join(",")
+            );
+        }
+        match stf::shares::choose_share(&stf::shares::list_user_shares()) {
+            stf::shares::ShareChoice::Named(share) => println!("CHOICE scan {}", share.name),
+            stf::shares::ShareChoice::Only(share) => println!("CHOICE only {}", share.name),
+            stf::shares::ShareChoice::Several(all) => {
+                println!("CHOICE several {}", all.len())
+            }
+            stf::shares::ShareChoice::None => println!("CHOICE none"),
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--adopt-smb") {
+        attach_console();
+        if let Err(e) = cli_adopt() {
+            eprintln!("{}", e.message);
+            std::process::exit(1);
+        }
+        println!("SMB_ADOPT_OK");
+        return;
+    }
     if args.iter().any(|a| a == "--elevated-smb-undo" || a == "--smb-undo") {
         attach_console();
         if let Err(e) = smb::undo_share() {
@@ -149,6 +188,25 @@ fn cli_smb_setup() -> stf::Result<()> {
     stf::credentials::validate_password(stf::credentials::AccountKind::Smb, &password)?;
     cfg.set_smb_password(&password)?;
     smb::setup_share(&cfg.scan_folder, &cfg.smb_share, &cfg.smb_user, &password)?;
+    cfg.smb_ready = true;
+    cfg.remember_setup_address();
+    cfg.save()?;
+    Ok(())
+}
+
+fn cli_adopt() -> stf::Result<()> {
+    let mut cfg = AppConfig::load().unwrap_or_default();
+    if let Ok(share) = env::var("STF_SMB_SHARE") {
+        cfg.smb_share = share;
+    }
+    if let Ok(user) = env::var("STF_SMB_USER") {
+        cfg.smb_user = user;
+    }
+    let password = env::var("STF_SMB_PASSWORD").unwrap_or_default();
+    let adopted = stf::shares::adopt_share(&cfg.smb_share, &cfg.smb_user, &password)?;
+    cfg.scan_folder = adopted.path.into();
+    cfg.smb_share = adopted.name;
+    cfg.set_smb_password(&password)?;
     cfg.smb_ready = true;
     cfg.remember_setup_address();
     cfg.save()?;

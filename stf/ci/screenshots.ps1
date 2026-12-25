@@ -25,11 +25,38 @@ $err = $p.StandardError.ReadToEnd()
 if ($err) { Write-Host $err }
 if ($p.ExitCode -ne 0) { throw "StF screenshot mode exited with $($p.ExitCode)" }
 
-foreach ($name in @('01-main.png', '02-setup-ricoh.png', '03-preview.png', '05-health.png')) {
+foreach ($name in @('01-main.png', '02-setup-ricoh.png', '03-preview.png', '05-health.png', '06-receive-new.png')) {
   $path = Join-Path $out $name
   if (-not (Test-Path -LiteralPath $path)) { throw "missing screenshot $name" }
   if ((Get-Item -LiteralPath $path).Length -lt 1000) { throw "screenshot too small: $name" }
 }
+
+# Second launch shows the receive page after a share already exists.
+$reuseFolder = Join-Path $root 'reuse-scans'
+New-Item -ItemType Directory -Path $reuseFolder -Force | Out-Null
+cmd /c "net share SCAN /delete /y" | Out-Null
+$shareOut = cmd /c "net share SCAN=`"$reuseFolder`" /GRANT:Everyone,FULL"
+Write-Host $shareOut
+$reuseData = Join-Path $root 'reuse-data'
+New-Item -ItemType Directory -Path $reuseData -Force | Out-Null
+$psi2 = New-Object System.Diagnostics.ProcessStartInfo
+$psi2.FileName = $exe
+$psi2.UseShellExecute = $false
+$psi2.RedirectStandardError = $true
+$psi2.Environment['STF_DATA_DIR'] = $reuseData
+$psi2.Environment['STF_SCAN_FOLDER'] = $reuseFolder
+$psi2.Environment['STF_CI_SCREENSHOTS'] = $out
+$psi2.Environment['STF_SHOT_REUSE'] = '1'
+$psi2.Environment['STF_UI_PAGE'] = 'receive'
+$p2 = [System.Diagnostics.Process]::Start($psi2)
+if (-not $p2.WaitForExit(60000)) {
+  $p2.Kill()
+  throw 'StF reuse screenshot mode did not finish'
+}
+cmd /c "net share SCAN /delete /y" | Out-Null
+$reuseShot = Join-Path $out '07-receive-reuse.png'
+if (-not (Test-Path -LiteralPath $reuseShot)) { throw 'missing screenshot 07-receive-reuse.png' }
+if ((Get-Item -LiteralPath $reuseShot).Length -lt 1000) { throw 'reuse screenshot too small' }
 
 # Confirm Traditional Chinese can be drawn with a font that ships on Windows.
 $fontCheck = Join-Path $out '04-chinese-font.png'

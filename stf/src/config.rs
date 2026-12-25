@@ -5,6 +5,14 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CopierEntry {
+    pub id: String,
+    pub name: String,
+    pub brand: String,
+    pub ip: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub scan_folder: PathBuf,
     pub smb_share: String,
@@ -24,6 +32,20 @@ pub struct AppConfig {
     pub ftp_pasv_end: u16,
     pub start_with_windows: bool,
     pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub setup_ip: String,
+    #[serde(default)]
+    pub setup_computer: String,
+    #[serde(default)]
+    pub copiers: Vec<CopierEntry>,
+    #[serde(default)]
+    pub interval_check_enabled: bool,
+    #[serde(default = "default_interval_minutes")]
+    pub interval_check_minutes: u32,
+}
+
+fn default_interval_minutes() -> u32 {
+    5
 }
 
 impl Default for AppConfig {
@@ -47,7 +69,22 @@ impl Default for AppConfig {
             ftp_pasv_end: 50100,
             start_with_windows: false,
             minimize_to_tray: true,
+            setup_ip: String::new(),
+            setup_computer: String::new(),
+            copiers: Vec::new(),
+            interval_check_enabled: false,
+            interval_check_minutes: 5,
         }
+    }
+}
+
+impl AppConfig {
+    pub fn remember_setup_address(&mut self) {
+        let ip = crate::netinfo::primary_ipv4();
+        if !ip.is_empty() && ip != "127.0.0.1" && !ip.starts_with("169.254.") {
+            self.setup_ip = ip;
+        }
+        self.setup_computer = crate::netinfo::computer_name();
     }
 }
 

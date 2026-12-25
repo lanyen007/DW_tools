@@ -60,6 +60,13 @@ impl SftpServer {
             let _ = h.join();
         }
     }
+
+    pub fn is_alive(&self) -> bool {
+        self.thread
+            .as_ref()
+            .map(|h| !h.is_finished())
+            .unwrap_or(false)
+    }
 }
 
 async fn run_server(

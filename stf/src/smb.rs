@@ -153,6 +153,14 @@ pub fn undo_share() -> Result<()> {
     }
 }
 
+pub fn lanman_running() -> bool {
+    let query = Command::new("sc").args(["query", "LanmanServer"]).output();
+    match query {
+        Ok(q) => String::from_utf8_lossy(&q.stdout).contains("RUNNING"),
+        Err(_) => false,
+    }
+}
+
 pub fn share_exists(share: &str) -> bool {
     Command::new("net")
         .args(["share", share])

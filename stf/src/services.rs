@@ -13,6 +13,8 @@ pub struct ServiceHub {
     pub last_error: String,
     pub ftp_running: bool,
     pub sftp_running: bool,
+    sftp_restarts: u32,
+    ftp_restarts: u32,
 }
 
 impl ServiceHub {
@@ -101,6 +103,65 @@ impl ServiceHub {
     pub fn stop_all(&mut self) {
         self.stop_ftp();
         self.stop_sftp();
+    }
+
+    /// Restart StF's own SFTP or FTP listener if it stopped. Does not touch Windows shares.
+    pub fn watch_servers(&mut self, cfg: &AppConfig) {
+        if cfg.sftp_enabled {
+            let alive = self
+                .sftp
+                .as_ref()
+                .map(|s| s.is_alive())
+                .unwrap_or(false)
+                && netinfo::port_accepting(cfg.sftp_port);
+            if alive {
+                self.sftp_running = true;
+                self.sftp_restarts = 0;
+            } else if self.sftp_restarts >= 3 {
+                self.sftp_running = false;
+                self.last_error = "SFTP 已停止，自動重新啟動已達上限。".into();
+            } else {
+                self.stop_sftp();
+                self.sftp_restarts += 1;
+                match self.start_sftp(cfg) {
+                    Ok(()) => {
+                        self.sftp_running = true;
+                        if self.last_error.starts_with("SFTP") {
+                            self.last_error.clear();
+                        }
+                    }
+                    Err(e) => {
+                        self.sftp_running = false;
+                        self.last_error = e.message;
+                    }
+                }
+            }
+        }
+        if cfg.ftp_enabled {
+            let alive = self.ftp.as_ref().map(|s| s.is_alive()).unwrap_or(false)
+                && netinfo::port_accepting(cfg.ftp_port);
+            if alive {
+                self.ftp_running = true;
+                self.ftp_restarts = 0;
+            } else if self.ftp_restarts >= 3 {
+                self.ftp_running = false;
+                if self.last_error.is_empty() {
+                    self.last_error = "FTP 已停止，自動重新啟動已達上限。".into();
+                }
+            } else {
+                self.stop_ftp();
+                self.ftp_restarts += 1;
+                match self.start_ftp(cfg) {
+                    Ok(()) => self.ftp_running = true,
+                    Err(e) => {
+                        self.ftp_running = false;
+                        if self.last_error.is_empty() {
+                            self.last_error = e.message;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub fn smb_running(&self) -> bool {

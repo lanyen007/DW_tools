@@ -1,6 +1,8 @@
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
-use stf::config::AppConfig;
+use stf::config::{AppConfig, CopierEntry};
 use stf::files::{self, ScanEntry};
+use stf::health::{self, HealthMemory, HealthSnapshot, NetworkWatch};
+use stf::instance::InstanceGuard;
 use stf::netinfo;
 use stf::preview::{self, PreviewDoc};
 use stf::samples;
@@ -19,6 +21,7 @@ enum Page {
     SetupRicoh,
     SetupSharp,
     SetupFuji,
+    Health,
     Help,
 }
 
@@ -49,6 +52,17 @@ pub struct StfApp {
     tray: Option<tray_icon::TrayIcon>,
     quitting: bool,
     ci_shots: Option<CiShots>,
+    instance: Option<InstanceGuard>,
+    _net: NetworkWatch,
+    health: Option<HealthSnapshot>,
+    health_rx: Option<Receiver<HealthSnapshot>>,
+    health_busy: bool,
+    startup_check_at: Option<Instant>,
+    last_interval: Instant,
+    last_watch: Instant,
+    copier_name: String,
+    copier_brand: String,
+    copier_ip: String,
 }
 
 struct CiShots {
@@ -59,15 +73,25 @@ struct CiShots {
 }
 
 impl StfApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, cfg: AppConfig) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        cfg: AppConfig,
+        instance: Option<InstanceGuard>,
+        start_hidden: bool,
+    ) -> Self {
         install_fonts(&cc.egui_ctx);
         let mut hub = ServiceHub::default();
         hub.apply(&cfg);
+        if start_hidden {
+            cc.egui_ctx
+                .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         let page = match std::env::var("STF_UI_PAGE").ok().as_deref() {
             Some("receive") => Page::Receive,
             Some("setup-ricoh") => Page::SetupRicoh,
             Some("setup-sharp") => Page::SetupSharp,
             Some("setup-fuji") => Page::SetupFuji,
+            Some("health") => Page::Health,
             Some("help") => Page::Help,
             _ => Page::Main,
         };
@@ -107,6 +131,17 @@ impl StfApp {
                 frames: 0,
                 waiting: false,
             }),
+            instance,
+            _net: NetworkWatch::start(),
+            health: health::load_status(),
+            health_rx: None,
+            health_busy: false,
+            startup_check_at: Some(Instant::now()),
+            last_interval: Instant::now(),
+            last_watch: Instant::now(),
+            copier_name: String::new(),
+            copier_brand: "Ricoh".into(),
+            copier_ip: String::new(),
         };
         app.reload_scans();
         if std::env::var("STF_UI_PAGE").ok().as_deref() == Some("preview") && !app.scans.is_empty() {
@@ -181,7 +216,8 @@ impl StfApp {
                 let name = match shots.step {
                     0 => "01-main.png",
                     1 => "02-setup-ricoh.png",
-                    _ => "03-preview.png",
+                    2 => "03-preview.png",
+                    _ => "05-health.png",
                 };
                 let path = shots.dir.join(name);
                 let _ = std::fs::create_dir_all(&shots.dir);
@@ -215,6 +251,8 @@ impl StfApp {
                         self.rename_edit = scan.name.clone();
                         self.request_preview(scan.path);
                     }
+                } else if shots.step == 3 {
+                    self.page = Page::Health;
                 } else {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -226,7 +264,8 @@ impl StfApp {
         let ready = match shots.step {
             0 => shots.frames > 20,
             1 => shots.frames > 15,
-            _ => self.preview.is_some() && shots.frames > 10,
+            2 => self.preview.is_some() && shots.frames > 10,
+            _ => shots.frames > 15,
         };
         if ready {
             shots.waiting = true;
@@ -255,7 +294,15 @@ impl eframe::App for StfApp {
         self.poll_arrivals();
         self.take_preview(ctx);
         self.drive_ci_screenshots(ctx);
+        self.poll_health(ctx);
         ctx.request_repaint_after(Duration::from_millis(400));
+
+        if let Some(instance) = &self.instance {
+            if instance.take_show_request() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
 
         if ctx.input(|i| i.viewport().close_requested())
             && self.cfg.minimize_to_tray
@@ -309,6 +356,9 @@ impl eframe::App for StfApp {
                 if ui.selectable_label(self.page == Page::SetupFuji, "Fuji 設定").clicked() {
                     self.page = Page::SetupFuji;
                 }
+                if ui.selectable_label(self.page == Page::Health, "連線檢查").clicked() {
+                    self.page = Page::Health;
+                }
                 if ui.selectable_label(self.page == Page::Help, "使用說明").clicked() {
                     self.page = Page::Help;
                 }
@@ -338,6 +388,7 @@ impl eframe::App for StfApp {
             Page::SetupRicoh => self.ui_setup(ui, Brand::Ricoh),
             Page::SetupSharp => self.ui_setup(ui, Brand::Sharp),
             Page::SetupFuji => self.ui_setup(ui, Brand::Fuji),
+            Page::Health => self.ui_health(ui),
             Page::Help => self.ui_help(ui),
         });
     }
@@ -591,8 +642,24 @@ impl StfApp {
         ));
 
         ui.separator();
-        ui.checkbox(&mut self.cfg.start_with_windows, "開機時自動啟動");
+        ui.heading("開機與連線檢查");
+        ui.checkbox(
+            &mut self.cfg.start_with_windows,
+            "開機時自動啟動（啟動後直接縮到系統匣，並用已儲存的設定開始接收，不會跳出系統管理員詢問）",
+        );
+        ui.label("若這個資料夾被移動，下次開啟 StF 時會自動改正開機啟動的位置。取消勾選並儲存後，開機啟動會移除。");
         ui.checkbox(&mut self.cfg.minimize_to_tray, "關閉視窗時縮到系統匣並繼續接收");
+        ui.checkbox(
+            &mut self.cfg.interval_check_enabled,
+            "另外每隔一段時間再檢查一次（預設關閉）",
+        );
+        if self.cfg.interval_check_enabled {
+            ui.horizontal(|ui| {
+                ui.label("間隔（分鐘）");
+                ui.add(egui::DragValue::new(&mut self.cfg.interval_check_minutes).range(1..=120));
+            });
+        }
+        ui.label("平常會在啟動時檢查一次，並在網路接上、拔掉、IP 改變或電腦從睡眠醒來時再檢查。也可以到「連線檢查」按「立即檢查」。");
         if ui.button("儲存並套用").clicked() {
             self.save_and_apply();
         }
@@ -634,6 +701,7 @@ impl StfApp {
         ) {
             Ok(_) => {
                 self.cfg.smb_ready = true;
+                self.cfg.remember_setup_address();
                 let _ = self.cfg.save();
                 self.status = "SMB 共用已建立。".into();
                 self.hub.last_error.clear();
@@ -708,7 +776,10 @@ impl StfApp {
             self.hub.last_error = "啟用 FTP 前請先設定密碼。".into();
             return;
         }
-        let _ = stf::autostart::set_enabled(self.cfg.start_with_windows);
+        let _ = stf::autostart::sync_with_setting(self.cfg.start_with_windows);
+        if self.cfg.setup_ip.is_empty() {
+            self.cfg.remember_setup_address();
+        }
         let _ = self.cfg.save();
         self.hub.apply(&self.cfg);
         if self.hub.last_error.is_empty() {
@@ -725,7 +796,7 @@ impl StfApp {
         match brand {
             Brand::Ricoh => {
                 ui.heading("Ricoh 影印機要填的資料");
-                ui.label("依據 Ricoh IM C 系列使用說明：Scan to Folder 可使用 SMB 與 FTP。第一版不會寫入影印機通訊錄。");
+                ui.label("依據 Ricoh IM C 系列使用說明：Scan to Folder 可使用 SMB 與 FTP。請把下面資料填進影印機。若電腦名稱或 IP 改變，連線檢查會顯示新的路徑與使用者名稱。");
                 ui.label("說明中的欄位名稱：Path、Login User Name、Login Password；FTP 另有 Server Name、Port Number。");
                 copy_row(ui, "電腦名稱", &pc);
                 copy_row(ui, "電腦 IP", &ip);
@@ -787,6 +858,199 @@ impl StfApp {
         }
     }
 
+    fn poll_health(&mut self, ctx: &egui::Context) {
+        if self.last_watch.elapsed() >= Duration::from_secs(2) {
+            self.hub.watch_servers(&self.cfg);
+            self.last_watch = Instant::now();
+        }
+        if let Some(rx) = &self.health_rx {
+            if let Ok(snap) = rx.try_recv() {
+                self.health = Some(snap);
+                self.health_busy = false;
+                self.health_rx = None;
+                ctx.request_repaint();
+            }
+        }
+        if let Some(started) = self.startup_check_at {
+            if !self.health_busy && started.elapsed() >= Duration::from_millis(300) {
+                self.startup_check_at = None;
+                self.begin_check("startup", true);
+            }
+        }
+        if !self.health_busy && health::take_coalesced_change(Duration::from_secs(2)) {
+            self.begin_check("network", false);
+        }
+        if let Some(period) = health::interval_period(&self.cfg) {
+            if !self.health_busy && self.last_interval.elapsed() >= period {
+                self.begin_check("interval", false);
+                self.last_interval = Instant::now();
+            }
+        }
+        if let Ok(path) = std::env::var("STF_CHECK_NOW_FILE") {
+            let path = PathBuf::from(path);
+            if path.exists() && !self.health_busy {
+                let _ = std::fs::remove_file(&path);
+                self.begin_check("manual", false);
+            }
+        }
+    }
+
+    fn begin_check(&mut self, reason: &str, wait_for_network: bool) {
+        if self.health_busy {
+            return;
+        }
+        self.health_busy = true;
+        let cfg = self.cfg.clone();
+        let reason = reason.to_string();
+        let (tx, rx) = mpsc::channel();
+        self.health_rx = Some(rx);
+        // The check itself runs here only to read current service flags, then the slow probes run off the UI thread.
+        let sftp_running = self.hub.sftp_running;
+        let ftp_running = self.hub.ftp_running;
+        std::thread::spawn(move || {
+            if wait_for_network {
+                health::wait_for_network(health::startup_wait());
+            }
+            let mut hub = ServiceHub::default();
+            hub.sftp_running = sftp_running;
+            hub.ftp_running = ftp_running;
+            let mut memory = HealthMemory::default();
+            // Notifications are decided from the saved status file so a background thread can compare with the last result.
+            if let Some(prev) = health::load_status() {
+                memory.primed = true;
+                if !prev.local_network {
+                    memory.offline.insert("pc-network".into());
+                }
+                for copier in prev.copiers {
+                    if !copier.online {
+                        memory.offline.insert(format!("copier:{}", copier.id));
+                    }
+                    if !copier.last_seen.is_empty() {
+                        memory.last_seen.push((copier.id, copier.last_seen));
+                    }
+                }
+            }
+            let snap = health::run_check(&cfg, &hub, &reason, &mut memory);
+            let _ = tx.send(snap);
+        });
+    }
+
+    fn ui_health(&mut self, ui: &mut egui::Ui) {
+        ui.heading("連線檢查");
+        ui.label("啟動時會檢查一次。網路接上、拔掉、IP 改變，或電腦從睡眠醒來時，會再檢查一次。");
+        ui.label("定期檢查預設關閉。檢查只在區域網路內進行，不會連到網際網路。");
+        if ui.button("立即檢查").clicked() {
+            self.begin_check("manual", false);
+        }
+        if self.health_busy {
+            ui.label("正在檢查…");
+        }
+        if let Some(snap) = self.health.clone() {
+            ui.separator();
+            ui.label(format!("上次檢查：{}（{}）", snap.checked_at, reason_label(&snap.reason)));
+            ui.label(&snap.summary);
+            ui.label(format!(
+                "區域網路：{}",
+                if snap.local_network { "正常" } else { "沒有可用連線" }
+            ));
+            ui.label(format!("目前 IP：{}", snap.current_ip));
+            ui.label(format!("目前電腦名稱：{}", snap.current_computer));
+            if snap.ip_changed || snap.computer_changed {
+                ui.colored_label(
+                    Color32::from_rgb(140, 80, 20),
+                    "電腦名稱或 IP 已改變。請把下面的新資料填回影印機通訊錄。",
+                );
+                let pc = snap.current_computer.clone();
+                let ip = snap.current_ip.clone();
+                copy_row(ui, "新的 SMB 路徑", &format!("\\\\{}\\{}", pc, self.cfg.smb_share));
+                copy_row(ui, "新的 SMB 路徑（用 IP）", &format!("\\\\{}\\{}", ip, self.cfg.smb_share));
+                copy_row(ui, "新的 SMB 使用者", &format!("{}\\{}", pc, self.cfg.smb_user));
+                copy_row(ui, "新的電腦 IP", &ip);
+            }
+            if let Some(ok) = snap.smb_share_ok {
+                ui.label(format!("SMB 共用：{}", if ok { "存在" } else { "不存在" }));
+            }
+            ui.label(format!(
+                "檔案共用服務：{}",
+                if snap.lanman_running { "執行中" } else { "未執行" }
+            ));
+            if snap.smb_share_ok == Some(false) || (self.cfg.smb_ready && !snap.lanman_running) {
+                if ui.button("到接收設定處理 SMB").clicked() {
+                    self.page = Page::Receive;
+                }
+            }
+            if let Some(ok) = snap.sftp_ok {
+                ui.label(format!("SFTP：{}", if ok { "接受連線中" } else { "沒有接受連線" }));
+            }
+            if let Some(ok) = snap.ftp_ok {
+                ui.label(format!("FTP：{}", if ok { "接受連線中" } else { "沒有接受連線" }));
+            }
+            ui.separator();
+            ui.label("影印機");
+            for copier in &snap.copiers {
+                let state = if copier.online { "連線中" } else { "離線" };
+                let seen = if copier.last_seen.is_empty() {
+                    "尚未看到".to_string()
+                } else {
+                    format!("上次看到 {}", copier.last_seen)
+                };
+                ui.label(format!(
+                    "{}（{}，{}）{}，{}",
+                    copier.name, copier.brand, copier.ip, state, seen
+                ));
+            }
+        } else {
+            ui.label("尚未完成第一次檢查。");
+        }
+
+        ui.separator();
+        ui.label("加入要監看的影印機。檢查只會連到網頁或列印佇列常用連接埠，不會送出列印資料。");
+        ui.horizontal(|ui| {
+            ui.label("名稱");
+            ui.text_edit_singleline(&mut self.copier_name);
+            ui.label("廠牌");
+            egui::ComboBox::from_id_salt("copier-brand")
+                .selected_text(&self.copier_brand)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.copier_brand, "Ricoh".into(), "Ricoh");
+                    ui.selectable_value(&mut self.copier_brand, "Sharp".into(), "Sharp");
+                    ui.selectable_value(&mut self.copier_brand, "Fuji".into(), "Fuji");
+                });
+            ui.label("IP");
+            ui.text_edit_singleline(&mut self.copier_ip);
+            if ui.button("加入").clicked() {
+                let ip = self.copier_ip.trim().to_string();
+                let name = self.copier_name.trim().to_string();
+                if name.is_empty() || ip.parse::<std::net::Ipv4Addr>().is_err() {
+                    self.hub.last_error = "請輸入影印機名稱與正確的 IP。".into();
+                } else {
+                    self.cfg.copiers.push(CopierEntry {
+                        id: health::new_copier_id(),
+                        name,
+                        brand: self.copier_brand.clone(),
+                        ip,
+                    });
+                    let _ = self.cfg.save();
+                    self.copier_name.clear();
+                    self.copier_ip.clear();
+                }
+            }
+        });
+        let mut remove = None;
+        for (i, copier) in self.cfg.copiers.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("{}  {}  {}", copier.name, copier.brand, copier.ip));
+                if ui.button("移除").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            self.cfg.copiers.remove(i);
+            let _ = self.cfg.save();
+        }
+    }
+
     fn ui_help(&mut self, ui: &mut egui::Ui) {
         ui.heading("使用說明");
         ui.label("1. 選擇掃描資料夾。");
@@ -815,6 +1079,16 @@ fn password_row(
             *show = true;
         }
     });
+}
+
+fn reason_label(reason: &str) -> &'static str {
+    match reason {
+        "startup" => "啟動時",
+        "network" => "網路變更",
+        "manual" => "立即檢查",
+        "interval" => "定期檢查",
+        _ => "檢查",
+    }
 }
 
 fn copy_row(ui: &mut egui::Ui, label: &str, value: &str) {
@@ -878,16 +1152,22 @@ fn icon_rgba() -> Vec<u8> {
     px
 }
 
-pub fn run_gui(cfg: AppConfig) -> eframe::Result<()> {
+pub fn run_gui(cfg: AppConfig, start_hidden: bool, instance: InstanceGuard) -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1180.0, 760.0])
+        .with_title("StF 掃描到資料夾");
+    if start_hidden {
+        viewport = viewport.with_visible(false);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1180.0, 760.0])
-            .with_title("StF 掃描到資料夾"),
+        viewport,
+        renderer: eframe::Renderer::Wgpu,
+        hardware_acceleration: eframe::HardwareAcceleration::Preferred,
         ..Default::default()
     };
     eframe::run_native(
         "StF 掃描到資料夾",
         options,
-        Box::new(|cc| Ok(Box::new(StfApp::new(cc, cfg)))),
+        Box::new(move |cc| Ok(Box::new(StfApp::new(cc, cfg, Some(instance), start_hidden)))),
     )
 }

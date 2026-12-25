@@ -25,6 +25,7 @@ fn main() {
         println!("  --write-samples DIR 寫入範例掃描檔");
         println!("  --smb-setup         建立 SMB 共用");
         println!("  --smb-undo          復原 SMB 設定");
+        println!("  --from-startup      開機時啟動並縮到系統匣");
         return;
     }
     if args.iter().any(|a| a == "--write-samples") {
@@ -55,6 +56,31 @@ fn main() {
         println!("SMB_UNDO_OK");
         return;
     }
+    if args.iter().any(|a| a == "--autostart-on" || a == "--autostart-off" || a == "--autostart-sync" || a == "--autostart-status") {
+        attach_console();
+        if let Err(e) = cli_autostart(&args) {
+            eprintln!("{}", e.message);
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--write-test-config") {
+        attach_console();
+        if let Err(e) = cli_write_test_config() {
+            eprintln!("{}", e.message);
+            std::process::exit(1);
+        }
+        println!("CONFIG_OK");
+        return;
+    }
+    if args.iter().any(|a| a == "--health-watch") {
+        attach_console();
+        if let Err(e) = stf::health::run_health_watch() {
+            eprintln!("{}", e.message);
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--headless") {
         attach_console();
         match services::start_headless_from_env() {
@@ -81,15 +107,22 @@ fn main() {
         return;
     }
 
+    let Some(instance) = stf::instance::InstanceGuard::acquire() else {
+        return;
+    };
+
     let mut cfg = AppConfig::load().unwrap_or_default();
     if let Ok(folder) = env::var("STF_SCAN_FOLDER") {
         cfg.scan_folder = folder.into();
     }
     let _ = std::fs::create_dir_all(&cfg.scan_folder);
+    let _ = stf::autostart::sync_with_setting(cfg.start_with_windows);
     if env::var("STF_DEMO").ok().as_deref() == Some("1") {
         let _ = samples::write_samples(&cfg.scan_folder);
     }
-    if let Err(e) = gui::run_gui(cfg) {
+    let start_hidden = args.iter().any(|a| a == "--from-startup")
+        && env::var("STF_CI_SCREENSHOTS").is_err();
+    if let Err(e) = gui::run_gui(cfg, start_hidden, instance) {
         attach_console();
         eprintln!("無法開啟視窗：{e}");
         std::process::exit(1);
@@ -117,6 +150,70 @@ fn cli_smb_setup() -> stf::Result<()> {
     cfg.set_smb_password(&password)?;
     smb::setup_share(&cfg.scan_folder, &cfg.smb_share, &cfg.smb_user, &password)?;
     cfg.smb_ready = true;
+    cfg.remember_setup_address();
+    cfg.save()?;
+    Ok(())
+}
+
+fn cli_autostart(args: &[String]) -> stf::Result<()> {
+    if args.iter().any(|a| a == "--autostart-status") {
+        match stf::autostart::current_entry() {
+            Some(entry) => println!("{entry}"),
+            None => println!("AUTOSTART_OFF"),
+        }
+        return Ok(());
+    }
+    let mut cfg = AppConfig::load().unwrap_or_default();
+    if args.iter().any(|a| a == "--autostart-on") {
+        cfg.start_with_windows = true;
+    } else if args.iter().any(|a| a == "--autostart-off") {
+        cfg.start_with_windows = false;
+    }
+    stf::autostart::sync_with_setting(cfg.start_with_windows)?;
+    cfg.save()?;
+    match stf::autostart::current_entry() {
+        Some(entry) => println!("{entry}"),
+        None => println!("AUTOSTART_OFF"),
+    }
+    Ok(())
+}
+
+fn cli_write_test_config() -> stf::Result<()> {
+    let mut cfg = AppConfig::load().unwrap_or_default();
+    if let Ok(folder) = env::var("STF_SCAN_FOLDER") {
+        cfg.scan_folder = folder.into();
+    }
+    if let Ok(port) = env::var("STF_SFTP_PORT") {
+        cfg.sftp_port = port.parse().unwrap_or(cfg.sftp_port);
+    }
+    if let Ok(port) = env::var("STF_FTP_PORT") {
+        cfg.ftp_port = port.parse().unwrap_or(cfg.ftp_port);
+    }
+    if let Ok(user) = env::var("STF_USER") {
+        cfg.sftp_user = user.clone();
+        cfg.ftp_user = user;
+    }
+    if let Ok(pass) = env::var("STF_PASSWORD") {
+        cfg.set_sftp_password(&pass)?;
+        cfg.set_ftp_password(&pass)?;
+    }
+    cfg.sftp_enabled = env::var("STF_ENABLE_SFTP").ok().as_deref() == Some("1");
+    cfg.ftp_enabled = env::var("STF_ENABLE_FTP").ok().as_deref() == Some("1");
+    if let Ok(ip) = env::var("STF_SETUP_IP") {
+        cfg.setup_ip = ip;
+    }
+    if env::var("STF_INTERVAL_CHECK").ok().as_deref() == Some("1") {
+        cfg.interval_check_enabled = true;
+    }
+    if let Ok(name) = env::var("STF_COPIER_NAME") {
+        let ip = env::var("STF_COPIER_IP").unwrap_or_else(|_| "127.0.0.1".into());
+        cfg.copiers = vec![stf::config::CopierEntry {
+            id: "ci-copier".into(),
+            name,
+            brand: "Sharp".into(),
+            ip,
+        }];
+    }
     cfg.save()?;
     Ok(())
 }

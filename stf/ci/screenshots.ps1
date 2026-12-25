@@ -17,7 +17,7 @@ $psi.Environment['STF_SCAN_FOLDER'] = $scans
 $psi.Environment['STF_DEMO'] = '1'
 $psi.Environment['STF_CI_SCREENSHOTS'] = $out
 $p = [System.Diagnostics.Process]::Start($psi)
-if (-not $p.WaitForExit(90000)) {
+if (-not $p.WaitForExit(120000)) {
   $p.Kill()
   throw 'StF screenshot mode did not finish'
 }
@@ -25,7 +25,7 @@ $err = $p.StandardError.ReadToEnd()
 if ($err) { Write-Host $err }
 if ($p.ExitCode -ne 0) { throw "StF screenshot mode exited with $($p.ExitCode)" }
 
-foreach ($name in @('01-main.png', '02-setup-ricoh.png', '03-preview.png')) {
+foreach ($name in @('01-main.png', '02-setup-ricoh.png', '03-preview.png', '05-health.png')) {
   $path = Join-Path $out $name
   if (-not (Test-Path -LiteralPath $path)) { throw "missing screenshot $name" }
   if ((Get-Item -LiteralPath $path).Length -lt 1000) { throw "screenshot too small: $name" }

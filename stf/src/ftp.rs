@@ -52,6 +52,13 @@ impl FtpServer {
             let _ = h.join();
         }
     }
+
+    pub fn is_alive(&self) -> bool {
+        self.handle
+            .as_ref()
+            .map(|h| !h.is_finished())
+            .unwrap_or(false)
+    }
 }
 
 fn run_loop(listener: TcpListener, cfg: FtpConfig, stop: Arc<AtomicBool>) {

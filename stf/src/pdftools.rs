@@ -240,7 +240,7 @@ pub fn images_to_pdf(images: &[PathBuf], size: PageSize, output: &Path, cancel: 
         let page_id = doc.add_object(dictionary! {
             "Type" => "Page",
             "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), Object::Real(page_w), Object::Real(page_h)],
+            "MediaBox" => vec![0.into(), 0.into(), Object::Real(page_w as f64), Object::Real(page_h as f64)],
             "Contents" => content_id,
             "Resources" => dictionary! {
                 "XObject" => dictionary! { "Im0" => image_id },
@@ -498,7 +498,7 @@ fn page_media(doc: &Document, page_id: ObjectId) -> (f32, f32) {
     ((num(&arr[2]) - num(&arr[0])).abs().max(1.0), (num(&arr[3]) - num(&arr[1])).abs().max(1.0))
 }
 
-fn reorder_pages(doc: &mut Document, order: &[u32]) -> Result<()> {
+pub(crate) fn reorder_pages(doc: &mut Document, order: &[u32]) -> Result<()> {
     let pages = doc.get_pages();
     if pages.len() != order.len() {
         return Ok(());
@@ -530,7 +530,7 @@ fn reorder_pages(doc: &mut Document, order: &[u32]) -> Result<()> {
     Ok(())
 }
 
-fn load_pdf(path: &Path) -> Result<Document> {
+pub(crate) fn load_pdf(path: &Path) -> Result<Document> {
     let bytes = std::fs::read(path).map_err(|_| StfError::new("無法讀取這個 PDF。"))?;
     if bytes.windows(8).any(|w| w == b"/Encrypt") {
         return Err(StfError::new("這個 PDF 有密碼，無法處理。"));
@@ -538,7 +538,7 @@ fn load_pdf(path: &Path) -> Result<Document> {
     Document::load_mem(&bytes).map_err(|_| StfError::new("這個 PDF 已損壞，無法處理。"))
 }
 
-fn save_new(doc: &mut Document, desired: &Path) -> Result<PathBuf> {
+pub(crate) fn save_new(doc: &mut Document, desired: &Path) -> Result<PathBuf> {
     let dest = unique_path(desired);
     let tmp = dest.with_extension("pdf.stf-part");
     if let Some(parent) = dest.parent() {
@@ -557,7 +557,7 @@ fn save_new(doc: &mut Document, desired: &Path) -> Result<PathBuf> {
     Ok(dest)
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::SeqCst) {
         Err(StfError::new("已取消，沒有留下未完成的檔案。"))
     } else {

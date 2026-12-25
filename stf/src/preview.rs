@@ -129,6 +129,11 @@ fn decode_tiff_page(
     Ok(dyn_img)
 }
 
+pub fn render_pdf_at_dpi(path: &Path, dpi: u32) -> Result<Vec<PreviewPage>> {
+    let edge = dpi.saturating_mul(17).max(200);
+    render_pdf(path, edge)
+}
+
 fn render_pdf(path: &Path, max_edge: u32) -> Result<Vec<PreviewPage>> {
     #[cfg(windows)]
     {

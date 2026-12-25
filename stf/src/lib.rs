@@ -14,6 +14,7 @@ pub mod names;
 pub mod netinfo;
 pub mod paths;
 pub mod pdftools;
+pub mod pdfextra;
 pub mod preview;
 pub mod theme;
 pub mod samples;

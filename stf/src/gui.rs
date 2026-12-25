@@ -103,6 +103,18 @@ pub struct StfApp {
     pdf_dpi: u32,
     pdf_pure: bool,
     pdf_page_size: u8,
+    pdf_compress: u8,
+    pdf_export_png: bool,
+    pdf_export_dpi: u32,
+    pdf_order: Vec<u32>,
+    pdf_mark_text: String,
+    pdf_mark_image: Option<PathBuf>,
+    pdf_mark_scale: f32,
+    pdf_mark_opacity: f32,
+    pdf_mark_angle: f32,
+    pdf_stamp_path: Option<PathBuf>,
+    pdf_password: String,
+    pdf_password2: String,
     pdf_status: String,
     pdf_busy: bool,
     pdf_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -245,6 +257,18 @@ impl StfApp {
             pdf_dpi: 200,
             pdf_pure: true,
             pdf_page_size: 0,
+            pdf_compress: 1,
+            pdf_export_png: true,
+            pdf_export_dpi: 200,
+            pdf_order: Vec::new(),
+            pdf_mark_text: "內部文件".into(),
+            pdf_mark_image: None,
+            pdf_mark_scale: 1.0,
+            pdf_mark_opacity: 0.35,
+            pdf_mark_angle: 30.0,
+            pdf_stamp_path: None,
+            pdf_password: String::new(),
+            pdf_password2: String::new(),
             pdf_status: String::new(),
             pdf_busy: false,
             pdf_cancel: None,
@@ -980,6 +1004,17 @@ impl StfApp {
     }
 
     fn ui_pdf(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| self.ui_pdf_body(ui));
+    }
+
+    fn pdf_source_signed(&self) -> bool {
+        self.pdf_files
+            .first()
+            .map(|path| stf::pdfextra::has_signature(path))
+            .unwrap_or(false)
+    }
+
+    fn ui_pdf_body(&mut self, ui: &mut egui::Ui) {
         ui.heading("PDF 工具");
         ui.label("全部在這台電腦處理，不會連上網路。結果一律另存新檔，不會覆蓋原檔。");
         ui.horizontal_wrapped(|ui| {
@@ -1181,6 +1216,219 @@ impl StfApp {
                             Ok(path) => format!("已另存 {}", path.display()),
                             Err(e) => e.message,
                         }
+                    });
+                }
+            }
+        });
+        ui.separator();
+        ui.label("壓縮掃描檔。只降低內嵌圖片，文字和線條會保留。黑白點陣圖不會轉成 JPEG。");
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut self.pdf_compress, 0, "高品質");
+            ui.radio_value(&mut self.pdf_compress, 1, "一般");
+            ui.radio_value(&mut self.pdf_compress, 2, "最小");
+            if ui.button("壓縮").clicked() {
+                if let Some(src) = self.pdf_files.first().cloned() {
+                    if self.pdf_source_signed() {
+                        self.pdf_status = "這份 PDF 有數位簽章。修改後簽章會失效。請確認後再按一次。".into();
+                    }
+                    let level = match self.pdf_compress {
+                        0 => stf::pdfextra::CompressLevel::High,
+                        2 => stf::pdfextra::CompressLevel::Small,
+                        _ => stf::pdfextra::CompressLevel::Normal,
+                    };
+                    let out = self.cfg.scan_folder.join("壓縮.pdf");
+                    self.start_pdf(move |cancel| match stf::pdfextra::compress(&src, level, &out, cancel) {
+                        Ok((path, before, after)) => {
+                            format!("已另存 {}。原本 {} 位元組，現在 {} 位元組。", path.display(), before, after)
+                        }
+                        Err(e) => e.message,
+                    });
+                }
+            }
+        });
+        ui.separator();
+        ui.label("PDF 轉圖片");
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut self.pdf_export_png, false, "JPG");
+            ui.radio_value(&mut self.pdf_export_png, true, "PNG");
+            ui.radio_value(&mut self.pdf_export_dpi, 150, "150 DPI");
+            ui.radio_value(&mut self.pdf_export_dpi, 200, "200 DPI");
+            ui.radio_value(&mut self.pdf_export_dpi, 300, "300 DPI");
+            if ui.button("轉成圖片").clicked() {
+                if let Some(src) = self.pdf_files.first().cloned() {
+                    let range = self.pdf_range.clone();
+                    let dpi = self.pdf_export_dpi;
+                    let png = self.pdf_export_png;
+                    let dir = self.cfg.scan_folder.clone();
+                    self.start_pdf(move |cancel| {
+                        match stf::pdfextra::pdf_to_images(&src, &range, dpi, png, &dir, cancel) {
+                            Ok(paths) => format!("已另存 {} 張圖片", paths.len()),
+                            Err(e) => e.message,
+                        }
+                    });
+                }
+            }
+        });
+        ui.separator();
+        ui.label("調整頁面順序。可用上移、下移，或拖曳頁碼。");
+        if let Some(src) = self.pdf_files.first().cloned() {
+            if self.pdf_order.is_empty() {
+                if let Ok(count) = stf::pdftools::page_count(&src) {
+                    self.pdf_order = (1..=count).collect();
+                }
+            }
+        }
+        let mut move_up = None;
+        let mut move_down = None;
+        let mut drag_from = None;
+        let mut drag_to = None;
+        for (i, page) in self.pdf_order.clone().into_iter().enumerate() {
+            ui.horizontal(|ui| {
+                let label = ui.add(egui::Label::new(format!("第 {page} 頁")).sense(egui::Sense::drag()));
+                if label.drag_started() {
+                    ui.memory_mut(|mem| mem.data.insert_temp(egui::Id::new("pdf-order-drag"), i));
+                }
+                if label.hovered() && ui.input(|input| input.pointer.any_released()) {
+                    if let Some(from) = ui.memory(|mem| mem.data.get_temp::<usize>(egui::Id::new("pdf-order-drag"))) {
+                        drag_from = Some(from);
+                        drag_to = Some(i);
+                    }
+                }
+                if ui.button("上移").clicked() && i > 0 {
+                    move_up = Some(i);
+                }
+                if ui.button("下移").clicked() && i + 1 < self.pdf_order.len() {
+                    move_down = Some(i);
+                }
+            });
+        }
+        if let (Some(from), Some(to)) = (drag_from, drag_to) {
+            if from != to && from < self.pdf_order.len() && to < self.pdf_order.len() {
+                let page = self.pdf_order.remove(from);
+                self.pdf_order.insert(to, page);
+            }
+            ui.memory_mut(|mem| mem.data.remove::<usize>(egui::Id::new("pdf-order-drag")));
+        }
+        if let Some(i) = move_up {
+            self.pdf_order.swap(i, i - 1);
+        }
+        if let Some(i) = move_down {
+            self.pdf_order.swap(i, i + 1);
+        }
+        if ui.button("依這個順序另存").clicked() {
+            if let Some(src) = self.pdf_files.first().cloned() {
+                let order = self.pdf_order.clone();
+                let out = self.cfg.scan_folder.join("順序.pdf");
+                self.start_pdf(move |cancel| match stf::pdfextra::reorder(&src, &order, &out, cancel) {
+                    Ok(path) => format!("已另存 {}", path.display()),
+                    Err(e) => e.message,
+                });
+            }
+        }
+        ui.separator();
+        ui.label("浮水印。中文可以正常顯示。");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("文字");
+            ui.text_edit_singleline(&mut self.pdf_mark_text);
+            if ui.button("選擇浮水印圖片").clicked() {
+                self.pdf_mark_image = rfd::FileDialog::new()
+                    .add_filter("圖片", &["png", "jpg", "jpeg"])
+                    .pick_file();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("大小");
+            ui.add(egui::DragValue::new(&mut self.pdf_mark_scale).range(0.4..=3.0).speed(0.05));
+            ui.label("透明度");
+            ui.add(egui::DragValue::new(&mut self.pdf_mark_opacity).range(0.05..=1.0).speed(0.05));
+            ui.label("角度");
+            ui.add(egui::DragValue::new(&mut self.pdf_mark_angle).range(-180.0..=180.0));
+            if ui.button("加上文字浮水印").clicked() {
+                if let Some(src) = self.pdf_files.first().cloned() {
+                    let range = self.pdf_range.clone();
+                    let text = self.pdf_mark_text.clone();
+                    let scale = self.pdf_mark_scale;
+                    let opacity = self.pdf_mark_opacity;
+                    let angle = self.pdf_mark_angle;
+                    let out = self.cfg.scan_folder.join("浮水印.pdf");
+                    self.start_pdf(move |cancel| {
+                        match stf::pdfextra::watermark_text(
+                            &src, &range, &text, scale, opacity, angle, "center", &out, cancel,
+                        ) {
+                            Ok(path) => format!("已另存 {}", path.display()),
+                            Err(e) => e.message,
+                        }
+                    });
+                }
+            }
+            if ui.button("加上圖片浮水印").clicked() {
+                if let (Some(src), Some(img)) = (self.pdf_files.first().cloned(), self.pdf_mark_image.clone()) {
+                    let range = self.pdf_range.clone();
+                    let scale = self.pdf_mark_scale;
+                    let opacity = self.pdf_mark_opacity;
+                    let angle = self.pdf_mark_angle;
+                    let out = self.cfg.scan_folder.join("浮水印.pdf");
+                    self.start_pdf(move |cancel| {
+                        match stf::pdfextra::watermark_image(
+                            &src, &range, &img, scale, opacity, angle, "center", &out, cancel,
+                        ) {
+                            Ok(path) => format!("已另存 {}", path.display()),
+                            Err(e) => e.message,
+                        }
+                    });
+                }
+            }
+        });
+        ui.separator();
+        ui.label("蓋章或簽名圖片。這只是圖片，不是有憑證的數位簽章。");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("選擇蓋章圖片").clicked() {
+                self.pdf_stamp_path = rfd::FileDialog::new()
+                    .add_filter("圖片", &["png", "jpg", "jpeg"])
+                    .pick_file();
+            }
+            if ui.button("蓋上圖片").clicked() {
+                if let (Some(src), Some(img)) = (self.pdf_files.first().cloned(), self.pdf_stamp_path.clone()) {
+                    let range = self.pdf_range.clone();
+                    let out = self.cfg.scan_folder.join("蓋章.pdf");
+                    self.start_pdf(move |cancel| {
+                        match stf::pdfextra::stamp(&src, &range, &img, 0.62, 0.72, 0.22, 0.12, &out, cancel) {
+                            Ok(path) => format!("已另存 {}", path.display()),
+                            Err(e) => e.message,
+                        }
+                    });
+                }
+            }
+        });
+        ui.separator();
+        ui.label("加密使用 AES-256。密碼要輸入兩次。忘記密碼無法救回。");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("密碼");
+            ui.add(egui::TextEdit::singleline(&mut self.pdf_password).password(true));
+            ui.label("再輸入一次");
+            ui.add(egui::TextEdit::singleline(&mut self.pdf_password2).password(true));
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("加密").clicked() {
+                if let Some(src) = self.pdf_files.first().cloned() {
+                    let password = self.pdf_password.clone();
+                    let confirm = self.pdf_password2.clone();
+                    let out = self.cfg.scan_folder.join("加密.pdf");
+                    self.start_pdf(move |cancel| {
+                        match stf::pdfextra::encrypt(&src, &password, &confirm, &out, cancel) {
+                            Ok(path) => format!("已另存 {}", path.display()),
+                            Err(e) => e.message,
+                        }
+                    });
+                }
+            }
+            if ui.button("解除密碼").clicked() {
+                if let Some(src) = self.pdf_files.first().cloned() {
+                    let password = self.pdf_password.clone();
+                    let out = self.cfg.scan_folder.join("解密.pdf");
+                    self.start_pdf(move |cancel| match stf::pdfextra::decrypt(&src, &password, &out, cancel) {
+                        Ok(path) => format!("已另存 {}", path.display()),
+                        Err(e) => e.message,
                     });
                 }
             }

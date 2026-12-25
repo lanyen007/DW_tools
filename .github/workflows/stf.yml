@@ -29,7 +29,9 @@ jobs:
 
       - name: Unit and receive tests
         timeout-minutes: 12
-        run: cargo test --locked -- --test-threads=1
+        run: |
+          python -m pip install --disable-pip-version-check "pypdf[crypto]" | Out-Host
+          cargo test --locked -- --test-threads=1
 
       - name: Release build
         timeout-minutes: 12

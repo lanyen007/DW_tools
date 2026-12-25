@@ -259,8 +259,16 @@ fn create_local_user(user: &str, password: &str) -> Result<()> {
     use windows_sys::Win32::NetworkManagement::NetManagement::{
         NetUserAdd, UF_DONT_EXPIRE_PASSWD, UF_NORMAL_ACCOUNT, UF_SCRIPT, USER_INFO_1, USER_PRIV_USER,
     };
+    // NetUserAdd reports NERR_PasswordTooShort for several policy failures, and
+    // USER_INFO_1 is documented around the old 14-character LAN Manager limit.
+    // Create the account with a short password, then set the real password.
+    let initial = if password.chars().count() > 14 {
+        temporary_password()
+    } else {
+        password.to_string()
+    };
     let mut name = wide(user);
-    let mut pass = wide(password);
+    let mut pass = wide(&initial);
     let mut comment = wide("StF Scan to Folder dedicated account");
     let info = USER_INFO_1 {
         usri1_name: name.as_mut_ptr(),
@@ -281,11 +289,24 @@ fn create_local_user(user: &str, password: &str) -> Result<()> {
             &mut parm,
         )
     };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(account_error(status, "建立掃描專用帳戶失敗"))
+    if status != 0 {
+        return Err(account_error(status, "建立掃描專用帳戶失敗"));
     }
+    if initial != password {
+        if let Err(e) = set_local_password(user, password) {
+            delete_local_user(user);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn temporary_password() -> String {
+    let raw = crate::secrets::generate_password();
+    let mut chars: String = raw.chars().take(10).collect();
+    chars.push_str("Aa1#");
+    chars
 }
 
 #[cfg(windows)]
@@ -332,10 +353,10 @@ fn account_error(status: u32, prefix: &str) -> StfError {
         "使用者名稱不符合 Windows 規則。"
     } else if status == NERR_UserExists {
         "這個名稱已經有帳戶。請改用另一個名稱。"
-    } else if status == NERR_PasswordTooShort {
-        "密碼太短，不符合這台電腦的 Windows 密碼原則。"
-    } else if status == NERR_PasswordTooLong {
-        "密碼太長，不符合這台電腦的 Windows 密碼原則。"
+    } else if status == NERR_PasswordTooShort || status == NERR_PasswordTooLong {
+        "密碼不符合這台電腦的 Windows 密碼原則。請改用符合長度與複雜度要求的密碼。"
+    } else if status == 86 || status == 1325 {
+        "密碼不符合這台電腦的 Windows 密碼原則。請改用符合長度與複雜度要求的密碼。"
     } else if status == NERR_PasswordHistConflict {
         "這個密碼最近用過，Windows 不接受。請換一個密碼。"
     } else if status == NERR_PasswordFilterError {
@@ -345,7 +366,7 @@ fn account_error(status: u32, prefix: &str) -> StfError {
     } else {
         "Windows 拒絕了這組帳戶設定。"
     };
-    StfError::new(format!("{prefix}：{detail}"))
+    StfError::new(format!("{prefix}：{detail}（Windows 代碼 {status}）"))
 }
 
 #[cfg(windows)]

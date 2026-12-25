@@ -87,7 +87,9 @@ try {
       $second.Kill()
       $second.WaitForExit(5000) | Out-Null
       $secondErr = $second.StandardError.ReadToEnd()
-      throw "second start did not exit firstExited=$($first.HasExited) err=$secondErr"
+      $mark = Join-Path $data 'instance.txt'
+      $seen = if (Test-Path -LiteralPath $mark) { Get-Content -LiteralPath $mark -Raw } else { 'missing' }
+      throw "second start did not exit firstExited=$($first.HasExited) instance=$seen err=$secondErr"
     }
     $secondErr = $second.StandardError.ReadToEnd()
     Write-Life "SECOND_ERR $secondErr"

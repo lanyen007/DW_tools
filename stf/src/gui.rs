@@ -431,7 +431,26 @@ impl eframe::App for StfApp {
         self.poll_arrivals();
         self.take_preview(ctx);
         self.poll_pdf();
-        self.drive_ci_screenshots(ctx);
+        if std::env::var("STF_SHOT_HOLD").is_err() {
+            self.drive_ci_screenshots(ctx);
+        } else if let Ok(page) = std::env::var("STF_UI_PAGE") {
+            self.page = match page.as_str() {
+                "receive" => Page::Receive,
+                "pdf" => Page::Pdf,
+                "setup-ricoh" => Page::SetupRicoh,
+                "health" => Page::Health,
+                "preview" => {
+                    self.reload_scans();
+                    if let Some(scan) = self.scans.iter().find(|s| s.name.to_ascii_lowercase().ends_with(".pdf")).cloned() {
+                        self.selected = Some(0);
+                        self.rename_edit = scan.name.clone();
+                        self.request_preview(scan.path);
+                    }
+                    Page::Main
+                }
+                _ => Page::Main,
+            };
+        }
         self.poll_health(ctx);
         ctx.request_repaint_after(Duration::from_millis(400));
 

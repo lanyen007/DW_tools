@@ -23,6 +23,12 @@ mod win {
                 }
                 let already = windows_sys::Win32::Foundation::GetLastError()
                     == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
+                if let Ok(dir) = std::env::var("STF_DATA_DIR") {
+                    let _ = std::fs::write(
+                        std::path::Path::new(&dir).join("instance.txt"),
+                        if already { "second" } else { "first" },
+                    );
+                }
                 if already {
                     let event = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
                     if !event.is_null() {

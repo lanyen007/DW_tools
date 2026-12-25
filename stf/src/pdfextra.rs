@@ -146,13 +146,18 @@ pub fn pdf_to_images(
         };
         let ext = if png { "png" } else { "jpg" };
         let dest = unique_path(&output_dir.join(format!("{stem}-第{page}頁.{ext}")));
-        let tmp = dest.with_extension(format!("{ext}.stf-part"));
+        let tmp = dest.with_file_name(format!(
+            "{}.stf-part.{ext}",
+            dest.file_stem().and_then(|s| s.to_str()).unwrap_or("page")
+        ));
         let rgba = image::RgbaImage::from_raw(img.width, img.height, img.rgba.clone())
             .ok_or_else(|| StfError::new("無法產生頁面圖片。"))?;
         let saved = if png {
-            rgba.save(&tmp)
+            rgba.save_with_format(&tmp, image::ImageFormat::Png)
         } else {
-            image::DynamicImage::ImageRgba8(rgba).to_rgb8().save(&tmp)
+            image::DynamicImage::ImageRgba8(rgba)
+                .to_rgb8()
+                .save_with_format(&tmp, image::ImageFormat::Jpeg)
         };
         if saved.is_err() {
             let _ = std::fs::remove_file(&tmp);

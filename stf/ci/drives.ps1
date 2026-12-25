@@ -110,6 +110,33 @@ try {
     Get-SmbShare -Name 'StFDiskShare' | Format-List Name, Path, FolderEnumerationMode | Out-Host
     Get-SmbShareAccess -Name 'StFDiskShare' | Out-Host
     Get-Item -LiteralPath $cFolder | Format-List FullName, Attributes | Out-Host
+    Get-SmbSession | Format-Table ClientComputerName, ClientUserName, NumOpens -AutoSize | Out-Host
+    Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class StFImpersonate {
+  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool LogonUser(string user, string domain, string pass, int type, int provider, out IntPtr token);
+  [DllImport("advapi32.dll", SetLastError=true)] public static extern bool ImpersonateLoggedOnUser(IntPtr token);
+  [DllImport("advapi32.dll", SetLastError=true)] public static extern bool RevertToSelf();
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+}
+"@
+    $token = [IntPtr]::Zero
+    $logged = [StFImpersonate]::LogonUser('Scan.Disk', $env:COMPUTERNAME, $env:STF_SMB_PASSWORD, 2, 0, [ref]$token)
+    if ($logged -and [StFImpersonate]::ImpersonateLoggedOnUser($token)) {
+      try {
+        [System.IO.File]::WriteAllText((Join-Path $cFolder 'local-as-user.txt'), 'ok')
+        Write-Host 'C_LOCAL_WRITE_AS_USER_OK'
+      } catch {
+        Write-Host "C_LOCAL_WRITE_AS_USER_FAILED $($_.Exception.Message)"
+      } finally {
+        [void][StFImpersonate]::RevertToSelf()
+      }
+    } else {
+      Write-Host 'C_LOCAL_LOGON_FAILED'
+    }
+    if ($token -ne [IntPtr]::Zero) { [void][StFImpersonate]::CloseHandle($token) }
     $alt = '\\127.0.0.1\StFDiskShare\from-c.txt'
     try {
       [System.IO.File]::WriteAllText($alt, 'ok')

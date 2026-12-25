@@ -261,8 +261,9 @@ try {
     Write-Host 'RESTORE_MENU_EVENT_OK'
 
     Hide-Main 2
-    $hiddenFile = Join-Path $scans '隱藏時收到.txt'
-    Set-Content -LiteralPath $hiddenFile -Value 'hidden-arrival' -Encoding UTF8
+    # Arrival tracking only accepts scan files, not .txt.
+    $hiddenFile = Join-Path $scans '隱藏時收到.jpg'
+    [System.IO.File]::WriteAllBytes($hiddenFile, [byte[]](0xFF, 0xD8, 0xFF, 0xD9))
     $arrival = Join-Path $data 'hidden-arrival.txt'
     $deadline = (Get-Date).AddSeconds(8)
     while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $arrival)) { Start-Sleep -Milliseconds 200 }

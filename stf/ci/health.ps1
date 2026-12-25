@@ -95,21 +95,12 @@ try {
   $defaultIndex = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1).InterfaceIndex
   Write-Host "DEFAULT_ROUTE_IF $defaultIndex"
   Get-NetAdapter | ForEach-Object { Write-Host "ADAPTER $($_.ifIndex) $($_.Status) $($_.InterfaceDescription)" }
+  # Use an adapter that is already up and is not the default route. Do not install a new adapter,
+  # and do not add an address to the runner's primary adapter.
   $adapter = Get-NetAdapter | Where-Object {
-    $_.InterfaceDescription -like '*KM-TEST*' -and $_.ifIndex -ne $defaultIndex
+    $_.Status -eq 'Up' -and $_.ifIndex -ne $defaultIndex -and $_.InterfaceDescription -notlike '*Loopback*'
   } | Select-Object -First 1
-  if (-not $adapter) {
-    pnputil /add-driver "$env:windir\inf\netloop.inf" /install | Out-Host
-    netcfg -l "$env:windir\inf\netloop.inf" -c p -i MS_NdisLoopback | Out-Host
-    $deadlineAdapter = (Get-Date).AddSeconds(30)
-    while (-not $adapter -and (Get-Date) -lt $deadlineAdapter) {
-      Start-Sleep -Milliseconds 500
-      $adapter = Get-NetAdapter | Where-Object {
-        $_.InterfaceDescription -like '*KM-TEST*' -and $_.ifIndex -ne $defaultIndex
-      } | Select-Object -First 1
-    }
-  }
-  if (-not $adapter) { throw 'could not create a test-only network adapter' }
+  if (-not $adapter) { throw 'no non-primary adapter available for the network-change test' }
   if ($adapter.ifIndex -eq $defaultIndex) { throw 'refusing to change the runner primary adapter' }
   if ($adapter.Status -ne 'Up') { Enable-NetAdapter -Name $adapter.Name -Confirm:$false }
   Write-Host "TEST_ADAPTER $($adapter.Name)"

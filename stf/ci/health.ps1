@@ -91,27 +91,20 @@ try {
   Write-Host 'NO_INTERVAL_OK'
 
   # A burst of address changes must become exactly one check.
-  $adapters = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Name -notlike '*Loopback*' })
-  if ($adapters.Count -lt 1) { throw 'no active network adapter for the network-change test' }
+  # Do not add addresses to the runner's primary adapter. A static address there can drop DHCP and disconnect the job.
+  $loop = Get-NetIPInterface -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -like '*Loopback*' } | Select-Object -First 1
+  if (-not $loop) { throw 'no loopback interface for the network-change test' }
   $before = (Check-Lines).Count
-  $addedIp = $false
-  foreach ($adapter in $adapters) {
-    try {
-      New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.21' -PrefixLength 32 -ErrorAction Stop | Out-Null
-      New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.22' -PrefixLength 32 -ErrorAction Stop | Out-Null
-      $addedIp = $true
-      break
-    } catch {
-      Write-Host "address change skipped on $($adapter.Name): $($_.Exception.Message)"
-    }
-  }
-  if (-not $addedIp) { throw 'could not add a temporary address on any active adapter' }
+  $addStarted = Get-Date
+  New-NetIPAddress -InterfaceIndex $loop.InterfaceIndex -IPAddress '10.255.254.21' -PrefixLength 32 -ErrorAction Stop | Out-Null
+  New-NetIPAddress -InterfaceIndex $loop.InterfaceIndex -IPAddress '10.255.254.22' -PrefixLength 32 -ErrorAction Stop | Out-Null
+  Write-Host ("LOOPBACK_ADDRESS_ADDED ms=" + [int]((Get-Date) - $addStarted).TotalMilliseconds)
   $deadline = (Get-Date).AddSeconds(15)
   do {
     Start-Sleep -Milliseconds 300
     $now = Check-Lines
   } while ($now.Count -le $before -and (Get-Date) -lt $deadline)
-  Start-Sleep -Seconds 3
+  Start-Sleep -Seconds 5
   $now = Check-Lines
   $added = $now.Count - $before
   if ($added -ne 1) { throw "network change produced $added checks, expected 1: $($now -join ' | ')" }

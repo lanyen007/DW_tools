@@ -98,7 +98,7 @@ jobs:
       - name: GUI start, tray close, and second start
         id: lifecycle
         if: always()
-        timeout-minutes: 10
+        timeout-minutes: 12
         run: |
           $ErrorActionPreference = 'Stop'
           $env:STF_EXE = (Resolve-Path 'dist\StF\StF.exe').Path

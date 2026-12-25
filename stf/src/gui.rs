@@ -249,11 +249,13 @@ impl StfApp {
         };
         app.refresh_shares();
         app.reload_scans();
-        if std::env::var("STF_UI_PAGE").ok().as_deref() == Some("preview") && !app.scans.is_empty() {
-            app.selected = Some(0);
-            app.rename_edit = app.scans[0].name.clone();
-            let path = app.scans[0].path.clone();
-            app.request_preview(path);
+        if std::env::var("STF_UI_PAGE").ok().as_deref() == Some("preview") {
+            if let Some(index) = app.scans.iter().position(|scan| scan.name == "範例掃描-合約.pdf") {
+                app.selected = Some(index);
+                app.rename_edit = app.scans[index].name.clone();
+                let path = app.scans[index].path.clone();
+                app.request_preview(path);
+            }
         }
         app
     }
@@ -460,10 +462,29 @@ impl StfApp {
 impl eframe::App for StfApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Ok(dir) = std::env::var("STF_DATA_DIR") {
-            let ready = PathBuf::from(dir).join("gui-ready.txt");
+            let dir = PathBuf::from(dir);
+            let ready = dir.join("gui-ready.txt");
             if !ready.exists() {
-                let _ = std::fs::write(ready, "ready");
+                let _ = std::fs::write(&ready, "ready");
             }
+            let frames = dir.join("gui-frame.txt");
+            let next = std::fs::read_to_string(&frames)
+                .ok()
+                .and_then(|text| text.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+                + 1;
+            let _ = std::fs::write(frames, next.to_string());
+            let page = match self.page {
+                Page::Main => "main",
+                Page::Receive => "receive",
+                Page::SetupRicoh => "setup-ricoh",
+                Page::SetupSharp => "setup-sharp",
+                Page::SetupFuji => "setup-fuji",
+                Page::Health => "health",
+                Page::Pdf => "pdf",
+                Page::Help => "help",
+            };
+            let _ = std::fs::write(dir.join("gui-page.txt"), page);
         }
         self.apply_theme(ctx);
         self.poll_arrivals();
@@ -479,10 +500,11 @@ impl eframe::App for StfApp {
                 "health" => Page::Health,
                 "preview" => {
                     self.reload_scans();
-                    if let Some(scan) = self.scans.iter().find(|s| s.name.to_ascii_lowercase().ends_with(".pdf")).cloned() {
-                        self.selected = Some(0);
-                        self.rename_edit = scan.name.clone();
-                        self.request_preview(scan.path);
+                    if let Some(index) = self.scans.iter().position(|scan| scan.name == "範例掃描-合約.pdf") {
+                        self.selected = Some(index);
+                        self.rename_edit = self.scans[index].name.clone();
+                        let path = self.scans[index].path.clone();
+                        self.request_preview(path);
                     }
                     Page::Main
                 }
@@ -605,17 +627,19 @@ impl StfApp {
         ui.separator();
         let ctx = ui.ctx().clone();
         let total = ui.available_width();
+        let pane_h = ui.available_height();
         let split = (total * self.cfg.list_split).clamp(180.0, (total - 220.0).max(180.0));
         ui.horizontal(|ui| {
+            ui.set_min_height(pane_h);
             ui.allocate_ui_with_layout(
-                egui::vec2(split, ui.available_height()),
+                egui::vec2(split, pane_h),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| self.ui_scan_list(ui),
             );
-            let drag = ui.allocate_response(egui::vec2(8.0, ui.available_height()), egui::Sense::drag());
+            let drag = ui.allocate_response(egui::vec2(8.0, pane_h), egui::Sense::drag());
             ui.painter().vline(
                 drag.rect.center().x,
-                drag.rect.y_range(),
+                egui::Rangef::new(drag.rect.top(), drag.rect.top() + pane_h),
                 egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
             );
             if drag.dragged() {
@@ -626,7 +650,7 @@ impl StfApp {
                 let _ = self.cfg.save();
             }
             ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), ui.available_height()),
+                egui::vec2(ui.available_width(), pane_h),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| self.ui_preview_pane(ui, &ctx),
             );
@@ -658,23 +682,54 @@ impl StfApp {
                             reserved += 80.0;
                         }
                         let name_w = (ui.available_width() - reserved).max(48.0);
-                        let shown = ellipsize_name(&scan.name, name_w, ui);
-                        let response = ui.add_sized(
-                            [name_w, 22.0],
-                            egui::SelectableLabel::new(self.selected == Some(i), shown),
+                        let shown = ellipsize_name(&scan.name, name_w - 8.0, ui);
+                        let (name_rect, response) =
+                            ui.allocate_exact_size(egui::vec2(name_w, 22.0), egui::Sense::click());
+                        if self.selected == Some(i) {
+                            ui.painter().rect_filled(name_rect, 2.0, ui.visuals().selection.bg_fill);
+                        } else if response.hovered() {
+                            ui.painter().rect_filled(name_rect, 2.0, ui.visuals().widgets.hovered.bg_fill);
+                        }
+                        let name_color = if self.selected == Some(i) {
+                            ui.visuals().selection.stroke.color
+                        } else {
+                            ui.visuals().text_color()
+                        };
+                        ui.painter().text(
+                            name_rect.left_center() + egui::vec2(4.0, 0.0),
+                            egui::Align2::LEFT_CENTER,
+                            shown,
+                            egui::TextStyle::Body.resolve(ui.style()),
+                            name_color,
                         );
                         if response.clicked() {
                             clicked = Some(i);
                         }
                         response.on_hover_text(&scan.name);
-                        if show_folder && !scan.folder.is_empty() {
+                        if show_folder {
                             ui.add_sized([80.0, 22.0], egui::Label::new(&scan.folder).truncate());
                         }
                         if show_date {
-                            ui.add_sized([118.0, 22.0], egui::Label::new(&scan.modified));
+                            let (date_rect, _) =
+                                ui.allocate_exact_size(egui::vec2(118.0, 22.0), egui::Sense::hover());
+                            ui.painter().text(
+                                date_rect.left_center(),
+                                egui::Align2::LEFT_CENTER,
+                                &scan.modified,
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                ui.visuals().text_color(),
+                            );
                         }
                         if show_size {
-                            ui.add_sized([72.0, 22.0], egui::Label::new(format_size(scan.size)));
+                            let (size_rect, _) =
+                                ui.allocate_exact_size(egui::vec2(72.0, 22.0), egui::Sense::hover());
+                            ui.painter().text(
+                                size_rect.right_center(),
+                                egui::Align2::RIGHT_CENTER,
+                                format_size(scan.size),
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                ui.visuals().text_color(),
+                            );
                         }
                     });
                 }
@@ -869,6 +924,8 @@ impl StfApp {
             visuals.widgets.inactive.bg_fill = Color32::from_rgb(42, 42, 42);
             visuals.widgets.hovered.bg_fill = Color32::from_rgb(64, 64, 64);
             visuals.widgets.active.bg_fill = Color32::from_rgb(80, 80, 80);
+            visuals.extreme_bg_color = Color32::from_rgb(28, 28, 28);
+            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(170, 170, 170));
         } else {
             visuals.window_fill = Color32::WHITE;
             visuals.panel_fill = Color32::WHITE;
@@ -876,6 +933,8 @@ impl StfApp {
             visuals.widgets.inactive.bg_fill = Color32::from_rgb(235, 235, 235);
             visuals.widgets.hovered.bg_fill = Color32::from_rgb(220, 220, 220);
             visuals.widgets.active.bg_fill = Color32::from_rgb(200, 200, 200);
+            visuals.extreme_bg_color = Color32::WHITE;
+            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(70, 70, 70));
         }
         ctx.set_visuals(visuals);
     }

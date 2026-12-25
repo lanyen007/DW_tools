@@ -209,6 +209,15 @@ public class StFLogon2 {
     (Get-Content -LiteralPath $export) -replace 'PasswordComplexity\s*=\s*1', 'PasswordComplexity = 0' |
       Set-Content -LiteralPath $export -Encoding Unicode
     secedit /configure /db (Join-Path $root 'stf-policy.sdb') /cfg $export /areas SECURITYPOLICY | Out-Null
+    Write-Host "SECEDIT_EXIT $LASTEXITCODE"
+    if ($LASTEXITCODE -ne 0) { throw "secedit configure failed with $LASTEXITCODE" }
+    $verify = Join-Path $root 'policy-verify.inf'
+    secedit /export /cfg $verify | Out-Null
+    $applied = (Select-String -LiteralPath $verify -Pattern 'PasswordComplexity\s*=' | Select-Object -First 1).Line
+    Write-Host "POLICY_AFTER $applied"
+    $minLen = (Select-String -LiteralPath $verify -Pattern 'MinimumPasswordLength\s*=' | Select-Object -First 1).Line
+    Write-Host "POLICY_AFTER $minLen"
+    if ($applied -notlike '*PasswordComplexity = 0*') { throw "complexity was not turned off: $applied" }
     try {
       $retryData = Join-Path $root 'policy-retry'
       New-Item -ItemType Directory -Path $retryData -Force | Out-Null
@@ -236,6 +245,7 @@ public class StFLogon2 {
       (Get-Content -LiteralPath $export) -replace 'PasswordComplexity\s*=\s*0', 'PasswordComplexity = 1' |
         Set-Content -LiteralPath $export -Encoding Unicode
       secedit /configure /db (Join-Path $root 'stf-policy.sdb') /cfg $export /areas SECURITYPOLICY | Out-Null
+      Write-Host "SECEDIT_RESTORE_EXIT $LASTEXITCODE"
     }
   } else {
     if ($attempt.Text -notlike '*SMB_SETUP_OK*') { throw "default setup output was unexpected`n$($attempt.Text)" }

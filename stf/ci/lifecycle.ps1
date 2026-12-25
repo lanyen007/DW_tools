@@ -7,6 +7,31 @@ New-Item -ItemType Directory -Path $scans, $data -Force | Out-Null
 $env:STF_DATA_DIR = $data
 $env:STF_SCAN_FOLDER = $scans
 $log = Join-Path $data 'lifecycle.txt'
+$script:MainHwnd = [IntPtr]::Zero
+
+Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class StFWin {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int max);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder name, int max);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT r);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT p);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  public struct POINT { public int X; public int Y; }
+}
+"@
 
 function Write-Life([string]$msg) {
   $line = "$(Get-Date -Format o) $msg"
@@ -28,34 +53,119 @@ function Start-Gui([string]$Page, [string]$Arguments = '') {
   return [System.Diagnostics.Process]::Start($psi)
 }
 
+function Find-StFWindow([int]$ProcessId) {
+  $found = [IntPtr]::Zero
+  $callback = [StFWin+EnumProc]{
+    param([IntPtr]$hWnd, [IntPtr]$lParam)
+    $windowPid = 0
+    [void][StFWin]::GetWindowThreadProcessId($hWnd, [ref]$windowPid)
+    if ($windowPid -ne $ProcessId) { return $true }
+    $title = New-Object System.Text.StringBuilder 256
+    [void][StFWin]::GetWindowText($hWnd, $title, $title.Capacity)
+    if ($title.ToString() -ne 'StF 掃描到資料夾') { return $true }
+    $class = New-Object System.Text.StringBuilder 64
+    [void][StFWin]::GetClassName($hWnd, $class, $class.Capacity)
+    if ($class.ToString() -eq '#32770') { return $true }
+    $rect = New-Object StFWin+RECT
+    [void][StFWin]::GetWindowRect($hWnd, [ref]$rect)
+    if (($rect.Right - $rect.Left) -lt 400 -or ($rect.Bottom - $rect.Top) -lt 300) { return $true }
+    $script:FoundHwnd = $hWnd
+    return $false
+  }
+  $script:FoundHwnd = [IntPtr]::Zero
+  [void][StFWin]::EnumWindows($callback, [IntPtr]::Zero)
+  return $script:FoundHwnd
+}
+
 function Wait-Window($proc, [int]$Seconds) {
   $deadline = (Get-Date).AddSeconds($Seconds)
   while ((Get-Date) -lt $deadline) {
     $proc.Refresh()
     if ($proc.HasExited) { return $false }
     $ready = Join-Path $data 'gui-ready.txt'
-    if ((Test-Path -LiteralPath $ready) -and $proc.MainWindowHandle -ne 0) {
-      Add-Type @"
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-public class StFClass {
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder name, int max);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
-  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
-}
-"@
-      $class = New-Object System.Text.StringBuilder 64
-      [void][StFClass]::GetClassName($proc.MainWindowHandle, $class, $class.Capacity)
-      if ($class.ToString() -eq '#32770') { throw 'first window is a message box, not StF' }
-      $rect = New-Object StFClass+RECT
-      [void][StFClass]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)
-      if (($rect.Right - $rect.Left) -lt 400 -or ($rect.Bottom - $rect.Top) -lt 300) { throw 'StF window is too small' }
-      return $true
+    if (Test-Path -LiteralPath $ready) {
+      $hwnd = Find-StFWindow $proc.Id
+      if ($hwnd -ne [IntPtr]::Zero) {
+        $script:MainHwnd = $hwnd
+        return $true
+      }
     }
     Start-Sleep -Milliseconds 250
   }
   return $false
+}
+
+function Read-Frame {
+  $path = Join-Path $data 'gui-frame.txt'
+  if (-not (Test-Path -LiteralPath $path)) { return 0 }
+  return [int]((Get-Content -LiteralPath $path -Raw).Trim())
+}
+
+function Hide-Main([int]$Seconds) {
+  if ($script:MainHwnd -eq [IntPtr]::Zero -or -not [StFWin]::IsWindow($script:MainHwnd)) {
+    throw 'remembered StF window handle is gone'
+  }
+  [void][StFWin]::PostMessage($script:MainHwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+  $deadline = (Get-Date).AddSeconds(8)
+  while ((Get-Date) -lt $deadline -and [StFWin]::IsWindowVisible($script:MainHwnd)) {
+    Start-Sleep -Milliseconds 200
+  }
+  if ([StFWin]::IsWindowVisible($script:MainHwnd)) { throw 'window stayed visible after close' }
+  Start-Sleep -Seconds $Seconds
+  if ([StFWin]::IsWindowVisible($script:MainHwnd)) { throw 'hidden window became visible by itself' }
+}
+
+function Assert-Restored([string]$Why) {
+  $before = Read-Frame
+  $deadline = (Get-Date).AddSeconds(8)
+  while ((Get-Date) -lt $deadline) {
+    if ([StFWin]::IsWindow($script:MainHwnd) -and [StFWin]::IsWindowVisible($script:MainHwnd)) { break }
+    Start-Sleep -Milliseconds 200
+  }
+  if (-not [StFWin]::IsWindowVisible($script:MainHwnd)) { throw "window was not visible after $Why" }
+  $rect = New-Object StFWin+RECT
+  [void][StFWin]::GetWindowRect($script:MainHwnd, [ref]$rect)
+  if (($rect.Right - $rect.Left) -lt 400 -or ($rect.Bottom - $rect.Top) -lt 300) {
+    throw "restored window is too small after $Why"
+  }
+  $frameDeadline = (Get-Date).AddSeconds(6)
+  while ((Get-Date) -lt $frameDeadline -and (Read-Frame) -le $before) { Start-Sleep -Milliseconds 200 }
+  if ((Read-Frame) -le $before) { throw "window did not redraw after $Why" }
+  Click-ReceiveTab
+  $pageDeadline = (Get-Date).AddSeconds(6)
+  $page = ''
+  while ((Get-Date) -lt $pageDeadline) {
+    $pagePath = Join-Path $data 'gui-page.txt'
+    if (Test-Path -LiteralPath $pagePath) { $page = (Get-Content -LiteralPath $pagePath -Raw).Trim() }
+    if ($page -eq 'receive') { break }
+    Start-Sleep -Milliseconds 200
+  }
+  if ($page -ne 'receive') { throw "button did not respond after ${Why}: page=$page" }
+  Write-Life "RESTORED $Why"
+}
+
+function Click-ReceiveTab {
+  [void][StFWin]::SetForegroundWindow($script:MainHwnd)
+  $client = New-Object StFWin+RECT
+  [void][StFWin]::GetClientRect($script:MainHwnd, [ref]$client)
+  $origin = New-Object StFWin+POINT
+  $origin.X = 0
+  $origin.Y = 0
+  [void][StFWin]::ClientToScreen($script:MainHwnd, [ref]$origin)
+  foreach ($x in @(210, 250, 290, 330)) {
+    $pagePath = Join-Path $data 'gui-page.txt'
+    if ((Test-Path -LiteralPath $pagePath) -and ((Get-Content -LiteralPath $pagePath -Raw).Trim() -eq 'receive')) { return }
+    [void][StFWin]::SetCursorPos($origin.X + $x, $origin.Y + 28)
+    [StFWin]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    [StFWin]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 250
+  }
+}
+
+function Signal-Event([string]$Name) {
+  $ev = [System.Threading.EventWaitHandle]::OpenExisting($Name)
+  [void]$ev.Set()
+  $ev.Dispose()
 }
 
 function Read-RunEntry {
@@ -65,7 +175,6 @@ function Read-RunEntry {
   return [string]$item.StF
 }
 
-# Start-up entry is created, corrected after the portable folder moves, and removed.
 $on = & $exe --autostart-on | Out-String
 Write-Host $on
 $entry = Read-RunEntry
@@ -92,103 +201,68 @@ try {
     $err = $first.StandardError.ReadToEnd()
     throw "first GUI start failed exited=$($first.HasExited) code=$($first.ExitCode) err=$err"
   }
-  Write-Life "FIRST_WINDOW pid=$($first.Id)"
+  Write-Life "FIRST_WINDOW pid=$($first.Id) hwnd=$($script:MainHwnd)"
 
-  $null = $first.CloseMainWindow()
-  Start-Sleep -Seconds 2
+  Hide-Main 2
   $first.Refresh()
-  Write-Life "AFTER_CLOSE exited=$($first.HasExited) handle=$($first.MainWindowHandle)"
+  Write-Life "AFTER_CLOSE exited=$($first.HasExited) visible=$([StFWin]::IsWindowVisible($script:MainHwnd))"
   if ($first.HasExited) { throw 'closing the window stopped StF instead of leaving it in the tray' }
 
   $second = Start-Gui 'setup-ricoh'
   try {
     if (-not $second.WaitForExit(15000)) {
-      $first.Refresh()
       $second.Kill()
       $second.WaitForExit(5000) | Out-Null
-      $secondErr = $second.StandardError.ReadToEnd()
-      $mark = Join-Path $data 'instance.txt'
-      $seen = if (Test-Path -LiteralPath $mark) { Get-Content -LiteralPath $mark -Raw } else { 'missing' }
-      $lockPath = Join-Path $data 'instance.lock'
-      $lockState = 'missing'
-      if (Test-Path -LiteralPath $lockPath) {
-        try {
-          $fs = [System.IO.File]::Open($lockPath, 'Open', 'ReadWrite', 'None')
-          $fs.Close()
-          $lockState = 'free'
-        } catch {
-          $lockState = 'held'
-        }
-      }
-      $procs = @(Get-Process -Name 'StF' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-      throw "second start did not exit firstExited=$($first.HasExited) instance=$seen lock=$lockState procs=$($procs -join ',') err=$secondErr"
+      throw 'second start did not exit'
     }
-    $secondErr = $second.StandardError.ReadToEnd()
-    Write-Life "SECOND_ERR $secondErr"
-    Write-Life "SECOND exited=$($second.HasExited) code=$($second.ExitCode)"
     if ($second.ExitCode -ne 0) { throw "second start exited with $($second.ExitCode)" }
     $first.Refresh()
     if ($first.HasExited) { throw 'the first copy exited when StF was started again' }
     $alive = @(Get-Process -Name 'StF' -ErrorAction SilentlyContinue)
     if ($alive.Count -ne 1) { throw "expected one StF process, found $($alive.Count)" }
-    if (-not (Wait-Window $first 10)) { throw 'starting StF again did not bring the existing window back' }
+    Assert-Restored 'first second-start'
     Write-Host 'SINGLE_INSTANCE_OK'
 
-    Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class StFVisible {
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-}
-"@
-    function Hide-For([int]$Seconds) {
-      $null = $first.CloseMainWindow()
-      Start-Sleep -Seconds $Seconds
-      $first.Refresh()
-      if ($first.HasExited) { throw 'StF exited while hidden' }
-      if ([StFVisible]::IsWindowVisible($first.MainWindowHandle)) { throw 'window stayed visible after close' }
-    }
-    function Assert-Visible([string]$Why) {
-      $deadline = (Get-Date).AddSeconds(8)
-      while ((Get-Date) -lt $deadline) {
-        $first.Refresh()
-        if (-not $first.HasExited -and [StFVisible]::IsWindowVisible($first.MainWindowHandle)) { return }
-        Start-Sleep -Milliseconds 200
-      }
-      throw "window was not visible after $Why"
-    }
-    function Signal-Event([string]$Name) {
-      $ev = [System.Threading.EventWaitHandle]::OpenExisting($Name)
-      [void]$ev.Set()
-      $ev.Dispose()
-    }
-
     for ($i = 1; $i -le 3; $i++) {
-      Hide-For 11
+      Hide-Main 11
       $again = Start-Gui 'main'
       if (-not $again.WaitForExit(10000)) { $again.Kill(); throw "second start $i did not exit" }
-      Assert-Visible "second start $i"
+      Assert-Restored "second start round $i"
+      Hide-Main 1
+      $again2 = Start-Gui 'main'
+      if (-not $again2.WaitForExit(10000)) { $again2.Kill(); throw "second start repeat $i did not exit" }
+      Assert-Restored "second start repeat $i"
     }
     Write-Host 'RESTORE_SECOND_START_OK'
 
-    Hide-For 11
-    Signal-Event 'Local\StF-TestTray'
-    Assert-Visible 'tray event'
+    for ($i = 1; $i -le 3; $i++) {
+      Hide-Main 11
+      Signal-Event 'Local\StF-TestTray'
+      Assert-Restored "tray event round $i"
+      Hide-Main 1
+      Signal-Event 'Local\StF-TestTray'
+      Assert-Restored "tray event repeat $i"
+    }
     Write-Host 'RESTORE_TRAY_EVENT_OK'
 
-    Hide-For 11
-    Signal-Event 'Local\StF-TestMenuShow'
-    Assert-Visible 'menu show event'
+    for ($i = 1; $i -le 3; $i++) {
+      Hide-Main 11
+      Signal-Event 'Local\StF-TestMenuShow'
+      Assert-Restored "menu show round $i"
+      Hide-Main 1
+      Signal-Event 'Local\StF-TestMenuShow'
+      Assert-Restored "menu show repeat $i"
+    }
     Write-Host 'RESTORE_MENU_EVENT_OK'
 
-    Hide-For 2
+    Hide-Main 2
     $hiddenFile = Join-Path $scans '隱藏時收到.txt'
     Set-Content -LiteralPath $hiddenFile -Value 'hidden-arrival' -Encoding UTF8
     $arrival = Join-Path $data 'hidden-arrival.txt'
     $deadline = (Get-Date).AddSeconds(8)
     while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $arrival)) { Start-Sleep -Milliseconds 200 }
     if (-not (Test-Path -LiteralPath $arrival)) { throw 'hidden window did not notice a new scan file' }
-    if ([StFVisible]::IsWindowVisible($first.MainWindowHandle)) { throw 'arrival check brought the window back' }
+    if ([StFWin]::IsWindowVisible($script:MainHwnd)) { throw 'arrival check brought the window back' }
     Write-Host 'HIDDEN_ARRIVAL_OK'
 
     Signal-Event 'Local\StF-TestMenuQuit'
@@ -214,20 +288,12 @@ public class StFVisible {
   if (-not $first.HasExited) { $first.Kill() }
 }
 
-# Start with Windows: hidden window, saved receive settings, no admin prompt.
 $env:STF_ENABLE_SFTP = '1'
 $env:STF_SFTP_PORT = '2223'
 $env:STF_USER = 'office.scan'
 $env:STF_PASSWORD = 'OfficeScan#2026Long'
 & $exe --write-test-config | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'could not write startup config' }
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class StFVisibleStartup {
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-}
-"@
 $startup = Start-Gui 'main' '--from-startup'
 try {
   $deadline = (Get-Date).AddSeconds(20)
@@ -246,15 +312,13 @@ try {
   if (-not $opened) { throw 'start-up launch did not begin receiving' }
   $startup.Refresh()
   if ($startup.HasExited) { throw 'start-up launch exited' }
-  if ($startup.MainWindowHandle -ne 0) {
-    Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class StFWin {
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-}
-"@
-    if ([StFWin]::IsWindowVisible($startup.MainWindowHandle)) { throw 'start-up launch showed a window' }
+  $readyDeadline = (Get-Date).AddSeconds(15)
+  while ((Get-Date) -lt $readyDeadline -and -not (Test-Path -LiteralPath (Join-Path $data 'gui-ready.txt'))) {
+    Start-Sleep -Milliseconds 200
+  }
+  $hiddenHwnd = Find-StFWindow $startup.Id
+  if ($hiddenHwnd -ne [IntPtr]::Zero -and [StFWin]::IsWindowVisible($hiddenHwnd)) {
+    throw 'start-up launch showed a window'
   }
   Write-Host 'STARTUP_TRAY_OK'
   Start-Sleep -Seconds 11
@@ -265,8 +329,9 @@ public class StFWin {
   $deadline = (Get-Date).AddSeconds(8)
   $shown = $false
   while ((Get-Date) -lt $deadline) {
-    $startup.Refresh()
-    if (-not $startup.HasExited -and $startup.MainWindowHandle -ne 0 -and [StFVisible]::IsWindowVisible($startup.MainWindowHandle)) {
+    $hwnd = Find-StFWindow $startup.Id
+    if ($hwnd -ne [IntPtr]::Zero -and [StFWin]::IsWindowVisible($hwnd)) {
+      $script:MainHwnd = $hwnd
       $shown = $true
       break
     }

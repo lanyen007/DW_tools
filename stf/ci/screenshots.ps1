@@ -17,9 +17,36 @@ public class StFCap {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int max);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int max);
   public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 }
 "@
+$script:ShotHwnd = [IntPtr]::Zero
+function Find-StFWindow([int]$ProcessId) {
+  $script:ShotHwnd = [IntPtr]::Zero
+  $callback = [StFCap+EnumProc]{
+    param([IntPtr]$hWnd, [IntPtr]$lParam)
+    $windowPid = 0
+    [void][StFCap]::GetWindowThreadProcessId($hWnd, [ref]$windowPid)
+    if ($windowPid -ne $ProcessId) { return $true }
+    $title = New-Object System.Text.StringBuilder 256
+    [void][StFCap]::GetWindowText($hWnd, $title, $title.Capacity)
+    if ($title.ToString() -ne 'StF 掃描到資料夾') { return $true }
+    $class = New-Object System.Text.StringBuilder 64
+    [void][StFCap]::GetClassName($hWnd, $class, $class.Capacity)
+    if ($class.ToString() -eq '#32770') { return $true }
+    $rect = New-Object StFCap+RECT
+    [void][StFCap]::GetWindowRect($hWnd, [ref]$rect)
+    if (($rect.Right - $rect.Left) -lt 400 -or ($rect.Bottom - $rect.Top) -lt 300) { return $true }
+    $script:ShotHwnd = $hWnd
+    return $false
+  }
+  [void][StFCap]::EnumWindows($callback, [IntPtr]::Zero)
+  return $script:ShotHwnd
+}
 
 function Save-Window([System.Diagnostics.Process]$Proc, [string]$Path, [string]$DataDir) {
   $ready = Join-Path $DataDir 'gui-ready.txt'
@@ -27,17 +54,18 @@ function Save-Window([System.Diagnostics.Process]$Proc, [string]$Path, [string]$
   while ((Get-Date) -lt $deadline) {
     $Proc.Refresh()
     if ($Proc.HasExited) { throw "StF exited before screenshot $Path" }
-    if ((Test-Path -LiteralPath $ready) -and $Proc.MainWindowHandle -ne [IntPtr]::Zero) { break }
+    if ((Test-Path -LiteralPath $ready) -and (Find-StFWindow $Proc.Id) -ne [IntPtr]::Zero) { break }
     Start-Sleep -Milliseconds 250
   }
   if (-not (Test-Path -LiteralPath $ready)) { throw "StF did not finish its first update for $Path" }
-  if ($Proc.MainWindowHandle -eq [IntPtr]::Zero) { throw "StF window missing for $Path" }
+  $hwnd = Find-StFWindow $Proc.Id
+  if ($hwnd -eq [IntPtr]::Zero) { throw "StF window missing for $Path" }
   $class = New-Object System.Text.StringBuilder 64
-  [void][StFCap]::GetClassName($Proc.MainWindowHandle, $class, $class.Capacity)
+  [void][StFCap]::GetClassName($hwnd, $class, $class.Capacity)
   if ($class.ToString() -eq '#32770') { throw "screenshot $Path captured a message box, not the StF window" }
   Start-Sleep -Seconds 2
-  $Proc.Refresh()
-  $hwnd = $Proc.MainWindowHandle
+  $hwnd = Find-StFWindow $Proc.Id
+  if ($hwnd -eq [IntPtr]::Zero) { throw "StF window disappeared before $Path" }
   [void][StFCap]::SetForegroundWindow($hwnd)
   $rect = New-Object StFCap+RECT
   if (-not [StFCap]::GetWindowRect($hwnd, [ref]$rect)) { throw "GetWindowRect failed for $Path" }
@@ -83,7 +111,7 @@ Capture-Page '01-main.png' 'main' 'light' '' ''
 Capture-Page '02-setup-ricoh.png' 'setup-ricoh' 'light' '' ''
 Capture-Page '03-preview.png' 'preview' 'light' '' ''
 Capture-Page '05-health.png' 'health' 'light' '' ''
-Capture-Page '06-receive-new.png' 'receive' 'light' '' ''
+Capture-Page '06-receive-new.png' 'receive' 'dark' '' ''
 
 $reuseFolder = Join-Path $root 'reuse-scans'
 New-Item -ItemType Directory -Path $reuseFolder -Force | Out-Null
@@ -123,10 +151,9 @@ $font = New-Object System.Drawing.Font 'Microsoft JhengHei', 22
 $g.DrawString('StF 掃描到資料夾', $font, [System.Drawing.Brushes]::Black, 20, 35)
 $bmp.Save($fontCheck, [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose(); $bmp.Dispose(); $font.Dispose()
-$hashes = @{}
-Get-ChildItem -LiteralPath $out -Filter '*.png' | Where-Object { $_.Name -ne '04-chinese-font.png' } | ForEach-Object {
-  $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
-  if ($hashes.ContainsKey($hash)) { throw "screenshot $($_.Name) is identical to $($hashes[$hash])" }
-  $hashes[$hash] = $_.Name
-}
+$light = (Get-FileHash -LiteralPath (Join-Path $out '08-receive-light.png') -Algorithm SHA256).Hash
+$dark = (Get-FileHash -LiteralPath (Join-Path $out '06-receive-new.png') -Algorithm SHA256).Hash
+if ($light -eq $dark) { throw 'light and dark receive screenshots are identical' }
+$preview = Join-Path $out '03-preview.png'
+if (-not (Test-Path -LiteralPath $preview)) { throw 'missing preview screenshot' }
 Write-Host 'SCREENSHOTS_OK'

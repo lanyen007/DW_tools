@@ -101,7 +101,7 @@ pub fn add_driver_package(inf: &Path) -> Result<(), String> {
     cmd.args(["/add-driver", &inf_s, "/install"]);
     let (code, text) = run_capture(
         cmd,
-        180,
+        300,
         Some("仍在等待驅動安裝。請檢查工作列或畫面後方是否有「Windows 安全性」確認視窗。"),
     )?;
     for line in text.lines() {

@@ -258,6 +258,18 @@ jobs:
           Write-Diag "SETUPAPI_BYTES_BEFORE $setupBefore"
           Dump-Windows
 
+          # Throwaway CI runner only. The Sharp catalog is Authenticode-valid, but the
+          # publisher is not pre-trusted, so pnputil waits on the Windows Security dialog.
+          # Do not do this on a customer PC. Do not add the certificate to Root.
+          if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate) {
+            throw "catalog signature is not Valid: $($sig.Status) $($sig.StatusMessage)"
+          }
+          $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'LocalMachine')
+          $store.Open('ReadWrite')
+          $store.Add($sig.SignerCertificate)
+          $store.Close()
+          Write-Diag "CI_ONLY trusted publisher thumb=$($sig.SignerCertificate.Thumbprint)"
+
           $outFile = Join-Path $logDir 'pnputil-out.txt'
           $errFile = Join-Path $logDir 'pnputil-err.txt'
           Write-Diag 'STEP pnputil start'
@@ -282,6 +294,12 @@ jobs:
             }
             if (Test-Path -LiteralPath $outFile) { Get-Content -LiteralPath $outFile | ForEach-Object { Write-Diag "PNPOUT $_" } }
             if (Test-Path -LiteralPath $errFile) { Get-Content -LiteralPath $errFile | ForEach-Object { Write-Diag "PNPERR $_" } }
+            $keep = Join-Path $env:GITHUB_WORKSPACE 'lanyen-ci-logs'
+            New-Item -ItemType Directory -Path $keep -Force | Out-Null
+            Copy-Item -Path (Join-Path $logDir '*') -Destination $keep -Force
+            if (Test-Path -LiteralPath $setup) {
+              Copy-Item -LiteralPath $setup -Destination (Join-Path $keep 'setupapi.dev.log') -Force
+            }
             throw 'pnputil did not finish within 90 seconds; see driver-diag.txt'
           }
 
@@ -294,6 +312,12 @@ jobs:
             Copy-Item -LiteralPath $setup -Destination (Join-Path $logDir 'setupapi.dev.log') -Force
             Get-Content -LiteralPath $setup -Tail 40 | ForEach-Object { Write-Diag "SETUP $_" }
           }
+          $keep = Join-Path $env:GITHUB_WORKSPACE 'lanyen-ci-logs'
+          New-Item -ItemType Directory -Path $keep -Force | Out-Null
+          Copy-Item -Path (Join-Path $logDir '*') -Destination $keep -Force
+          if (Test-Path -LiteralPath $setup) {
+            Copy-Item -LiteralPath $setup -Destination (Join-Path $keep 'setupapi.dev.log') -Force
+          }
           if ($code -ne 0) { throw "pnputil staging failed with exit $code" }
 
           $published = & pnputil.exe /enum-drivers | Out-String
@@ -303,13 +327,8 @@ jobs:
             Write-Diag 'enum-drivers did not show original inf name; continuing to printer driver check'
           }
 
-          $driverName = $null
-          $infText = Get-Content -LiteralPath $inf.FullName -Raw
-          if ($infText -match '(?im)^"([^"]+)"\s*=') { }
-          # Model name from INF [Models] section, first quoted string
-          $model = [regex]::Match($infText, '(?m)^\s*"([^"]+)"\s*=').Groups[1].Value
+          $model = 'SHARP AR-M236 T1'
           Write-Diag "MODEL $model"
-          if (-not $model) { throw 'could not read driver model name from INF' }
           Add-PrinterDriver -Name $model -ErrorAction Stop
           $stored = Get-PrinterDriver -Name $model -ErrorAction Stop
           Write-Diag "STORE_OK $($stored.Name)"
@@ -327,8 +346,19 @@ jobs:
           } finally {
             Remove-Printer -Name $queue -ErrorAction SilentlyContinue
             Remove-PrinterDriver -Name $model -ErrorAction SilentlyContinue
-            $oem = & pnputil.exe /enum-drivers | Out-String
-            Write-Diag 'CLEANUP enum after remove'
+            $enum = & pnputil.exe /enum-drivers | Out-String
+            $published = [regex]::Matches($enum, 'Published Name:\s+(oem\d+\.inf)[\s\S]*?Original Name:\s+sf0bmenu\.inf')
+            foreach ($m in $published) {
+              $oem = $m.Groups[1].Value
+              Write-Diag "CLEANUP delete $oem"
+              & pnputil.exe /delete-driver $oem /uninstall /force | Out-String | Write-Host
+            }
+          }
+          $keep = Join-Path $env:GITHUB_WORKSPACE 'lanyen-ci-logs'
+          New-Item -ItemType Directory -Path $keep -Force | Out-Null
+          Copy-Item -Path (Join-Path $logDir '*') -Destination $keep -Force
+          if (Test-Path -LiteralPath $setup) {
+            Copy-Item -LiteralPath $setup -Destination (Join-Path $keep 'setupapi.dev.log') -Force
           }
           Write-Host 'STAGE_OK'
 
@@ -338,9 +368,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: lanyen-offline-failure-logs
-          path: |
-            ${{ runner.temp }}/lanyen-ci-logs
-            C:\Windows\INF\setupapi.dev.log
+          path: lanyen-ci-logs
           if-no-files-found: warn
 
       - name: Upload exe

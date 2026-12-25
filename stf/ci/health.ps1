@@ -91,11 +91,21 @@ try {
   Write-Host 'NO_INTERVAL_OK'
 
   # A burst of address changes must become exactly one check.
-  $adapter = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Name -notlike '*Loopback*' } | Select-Object -First 1
-  if (-not $adapter) { throw 'no active network adapter for the network-change test' }
+  $adapters = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Name -notlike '*Loopback*' })
+  if ($adapters.Count -lt 1) { throw 'no active network adapter for the network-change test' }
   $before = (Check-Lines).Count
-  New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.21' -PrefixLength 32 -ErrorAction Stop | Out-Null
-  New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.22' -PrefixLength 32 -ErrorAction Stop | Out-Null
+  $addedIp = $false
+  foreach ($adapter in $adapters) {
+    try {
+      New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.21' -PrefixLength 32 -ErrorAction Stop | Out-Null
+      New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.22' -PrefixLength 32 -ErrorAction Stop | Out-Null
+      $addedIp = $true
+      break
+    } catch {
+      Write-Host "address change skipped on $($adapter.Name): $($_.Exception.Message)"
+    }
+  }
+  if (-not $addedIp) { throw 'could not add a temporary address on any active adapter' }
   $deadline = (Get-Date).AddSeconds(15)
   do {
     Start-Sleep -Milliseconds 300

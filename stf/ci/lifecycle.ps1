@@ -90,7 +90,19 @@ try {
       $secondErr = $second.StandardError.ReadToEnd()
       $mark = Join-Path $data 'instance.txt'
       $seen = if (Test-Path -LiteralPath $mark) { Get-Content -LiteralPath $mark -Raw } else { 'missing' }
-      throw "second start did not exit firstExited=$($first.HasExited) instance=$seen err=$secondErr"
+      $lockPath = Join-Path $data 'instance.lock'
+      $lockState = 'missing'
+      if (Test-Path -LiteralPath $lockPath) {
+        try {
+          $fs = [System.IO.File]::Open($lockPath, 'Open', 'ReadWrite', 'None')
+          $fs.Close()
+          $lockState = 'free'
+        } catch {
+          $lockState = 'held'
+        }
+      }
+      $procs = @(Get-Process -Name 'StF' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+      throw "second start did not exit firstExited=$($first.HasExited) instance=$seen lock=$lockState procs=$($procs -join ',') err=$secondErr"
     }
     $secondErr = $second.StandardError.ReadToEnd()
     Write-Life "SECOND_ERR $secondErr"

@@ -614,17 +614,14 @@ impl eframe::App for StfApp {
         egui::CentralPanel::default().show(ctx, |ui| match self.page {
             Page::Main => self.ui_main(ui),
             Page::Receive => {
-                egui::ScrollArea::vertical()
-                    .id_salt("receive-page")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.ui_receive(ui));
+                scroll_page(ui, "receive-page", |ui| self.ui_receive(ui));
             }
-            Page::SetupRicoh => self.ui_setup(ui, Brand::Ricoh),
-            Page::SetupSharp => self.ui_setup(ui, Brand::Sharp),
-            Page::SetupFuji => self.ui_setup(ui, Brand::Fuji),
-            Page::Health => self.ui_health(ui),
+            Page::SetupRicoh => scroll_page(ui, "setup-ricoh", |ui| self.ui_setup(ui, Brand::Ricoh)),
+            Page::SetupSharp => scroll_page(ui, "setup-sharp", |ui| self.ui_setup(ui, Brand::Sharp)),
+            Page::SetupFuji => scroll_page(ui, "setup-fuji", |ui| self.ui_setup(ui, Brand::Fuji)),
+            Page::Health => scroll_page(ui, "health-page", |ui| self.ui_health(ui)),
             Page::Pdf => self.ui_pdf(ui),
-            Page::Help => self.ui_help(ui),
+            Page::Help => scroll_page(ui, "help-page", |ui| self.ui_help(ui)),
         });
     }
 }
@@ -661,7 +658,7 @@ impl StfApp {
         let ctx = ui.ctx().clone();
         let total = ui.available_width();
         let pane_h = ui.available_height();
-        let split = (total * self.cfg.list_split).clamp(180.0, (total - 220.0).max(180.0));
+        let split = (total * self.cfg.list_split).clamp(180.0, (total - 280.0).max(180.0));
         ui.horizontal(|ui| {
             ui.set_min_height(pane_h);
             ui.allocate_ui_with_layout(
@@ -691,30 +688,48 @@ impl StfApp {
     }
 
     fn ui_scan_list(&mut self, ui: &mut egui::Ui) {
-        ui.label("掃描檔");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.label("掃描檔");
+        });
         let width = ui.available_width();
-        let show_date = width >= 360.0;
-        let show_size = width >= 460.0;
-        let show_folder = width >= 540.0;
+        let show_date = width >= 280.0;
+        let show_size = width >= 300.0;
+        let show_folder = width >= 520.0;
+        let date_w = 112.0;
+        let size_w = 58.0;
+        let folder_w = 72.0;
+        let left_pad = 12.0;
+        let gap = 8.0;
+        let mut reserved = left_pad + gap;
+        if show_date {
+            reserved += date_w + gap;
+        }
+        if show_size {
+            reserved += size_w;
+        }
+        if show_folder {
+            reserved += folder_w + gap;
+        }
+        let name_cap = (width - reserved).max(48.0);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let mut longest = 48.0_f32;
+        for scan in &self.scans {
+            let w = ui.fonts(|f| f.layout_no_wrap(scan.name.clone(), font.clone(), Color32::WHITE).size().x);
+            longest = longest.max(w + 8.0);
+        }
+        let name_w = longest.min(name_cap);
         egui::ScrollArea::vertical()
             .id_salt("scan-list")
             .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 ui.set_max_width(width);
                 let mut clicked = None;
                 for (i, scan) in self.scans.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        let mut reserved = 8.0;
-                        if show_date {
-                            reserved += 118.0;
-                        }
-                        if show_size {
-                            reserved += 72.0;
-                        }
-                        if show_folder {
-                            reserved += 80.0;
-                        }
-                        let name_w = (ui.available_width() - reserved).max(48.0);
+                        ui.add_space(left_pad);
                         let shown = ellipsize_name(&scan.name, name_w - 8.0, ui);
                         let (name_rect, response) =
                             ui.allocate_exact_size(egui::vec2(name_w, 22.0), egui::Sense::click());
@@ -740,11 +755,13 @@ impl StfApp {
                         }
                         response.on_hover_text(&scan.name);
                         if show_folder {
-                            ui.add_sized([80.0, 22.0], egui::Label::new(&scan.folder).truncate());
+                            ui.add_space(gap);
+                            ui.add_sized([folder_w, 22.0], egui::Label::new(&scan.folder).truncate());
                         }
                         if show_date {
+                            ui.add_space(gap);
                             let (date_rect, _) =
-                                ui.allocate_exact_size(egui::vec2(118.0, 22.0), egui::Sense::hover());
+                                ui.allocate_exact_size(egui::vec2(date_w, 22.0), egui::Sense::hover());
                             ui.painter().text(
                                 date_rect.left_center(),
                                 egui::Align2::LEFT_CENTER,
@@ -755,7 +772,7 @@ impl StfApp {
                         }
                         if show_size {
                             let (size_rect, _) =
-                                ui.allocate_exact_size(egui::vec2(72.0, 22.0), egui::Sense::hover());
+                                ui.allocate_exact_size(egui::vec2(size_w, 22.0), egui::Sense::hover());
                             ui.painter().text(
                                 size_rect.right_center(),
                                 egui::Align2::RIGHT_CENTER,
@@ -903,9 +920,19 @@ impl StfApp {
                     }
                     .max(0.05);
                     let size = native * scale;
-                    egui::ScrollArea::both().show(ui, |ui| {
-                        ui.image((tex.id(), size));
-                    });
+                    egui::ScrollArea::both()
+                        .id_salt("preview-scroll")
+                        .auto_shrink([false, false])
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                        .show(ui, |ui| {
+                            let pad_x = ((avail.x - size.x) / 2.0).max(0.0);
+                            let pad_y = ((avail.y - size.y) / 2.0).max(0.0);
+                            ui.add_space(pad_y);
+                            ui.horizontal(|ui| {
+                                ui.add_space(pad_x);
+                                ui.image((tex.id(), size));
+                            });
+                        });
                 }
             }
             Some(_) => {
@@ -1004,7 +1031,7 @@ impl StfApp {
     }
 
     fn ui_pdf(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| self.ui_pdf_body(ui));
+        scroll_page(ui, "pdf-page", |ui| self.ui_pdf_body(ui));
     }
 
     fn pdf_source_signed(&self) -> bool {
@@ -2196,6 +2223,14 @@ impl StfApp {
         ui.label("6. 刪除的檔案會進入資源回收筒。");
         ui.label("詳細步驟請看壓縮檔裡的「使用說明.txt」。");
     }
+}
+
+fn scroll_page(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .show(ui, add);
 }
 
 fn password_row(

@@ -53,7 +53,7 @@ fn default_theme() -> String {
 }
 
 fn default_split() -> f32 {
-    0.46
+    0.38
 }
 
 fn default_interval_minutes() -> u32 {
@@ -87,7 +87,7 @@ impl Default for AppConfig {
             interval_check_enabled: false,
             interval_check_minutes: 5,
             theme: "system".into(),
-            list_split: 0.46,
+            list_split: 0.38,
         }
     }
 }

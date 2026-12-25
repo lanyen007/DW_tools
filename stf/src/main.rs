@@ -158,6 +158,7 @@ fn main() {
     }
 
     let Some(instance) = stf::instance::InstanceGuard::acquire() else {
+        eprintln!("SECOND_INSTANCE");
         return;
     };
 
@@ -169,6 +170,13 @@ fn main() {
     let _ = stf::autostart::sync_with_setting(cfg.start_with_windows);
     if env::var("STF_DEMO").ok().as_deref() == Some("1") {
         let _ = samples::write_samples(&cfg.scan_folder);
+    }
+    if env::var("STF_CI_SCREENSHOTS").is_ok() {
+        thread::spawn(|| {
+            thread::sleep(Duration::from_secs(100));
+            eprintln!("截圖模式超過時間，StF 結束。");
+            std::process::exit(3);
+        });
     }
     let start_hidden = args.iter().any(|a| a == "--from-startup")
         && env::var("STF_CI_SCREENSHOTS").is_err();

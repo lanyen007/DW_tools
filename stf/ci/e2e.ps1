@@ -138,6 +138,8 @@ finally {
 
 # SMB setup, write as dedicated account, undo
 $share = 'StFCiShare'
+try {
+$user = 'Scan.Office'
 $user = 'Scan.Office'
 $pass = 'BlueRiver#2026Long'
 $smbFolder = Join-Path $env:RUNNER_TEMP 'StF SMB 掃描'
@@ -229,3 +231,8 @@ if ($ruleAfter -like '*StF-SMB-In*' -and $ruleAfter -notlike '*No rules match*' 
 }
 Write-Host 'SMB_OK'
 Write-Host 'E2E_OK'
+} finally {
+  & $exe --smb-undo | Out-Null
+  cmd /c "net share StFCiShare /delete /y" | Out-Null
+  cmd /c "net user Scan.Office /delete" | Out-Null
+}

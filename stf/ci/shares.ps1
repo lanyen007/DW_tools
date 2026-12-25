@@ -86,6 +86,7 @@ try {
   Remove-TestShare 'SCAN'
   Remove-TestShare 'OfficeDocs'
   Remove-TestShare 'OtherDocs'
+  Remove-TestShare 'StFCiShare'
 
   $none = Invoke-StF '--list-shares' @{ Data = $data }
   Write-Host $none.Text

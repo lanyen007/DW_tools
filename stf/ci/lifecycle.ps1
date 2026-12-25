@@ -83,9 +83,14 @@ try {
   $second = Start-Gui 'setup-ricoh'
   try {
     if (-not $second.WaitForExit(15000)) {
+      $first.Refresh()
+      $second.Kill()
+      $second.WaitForExit(5000) | Out-Null
       $secondErr = $second.StandardError.ReadToEnd()
-      throw "second start did not exit err=$secondErr"
+      throw "second start did not exit firstExited=$($first.HasExited) err=$secondErr"
     }
+    $secondErr = $second.StandardError.ReadToEnd()
+    Write-Life "SECOND_ERR $secondErr"
     Write-Life "SECOND exited=$($second.HasExited) code=$($second.ExitCode)"
     if ($second.ExitCode -ne 0) { throw "second start exited with $($second.ExitCode)" }
     $first.Refresh()

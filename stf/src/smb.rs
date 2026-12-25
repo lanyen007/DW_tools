@@ -114,7 +114,7 @@ pub fn setup_share(folder: &Path, share: &str, user: &str, password: &str) -> Re
         grant_folder(folder, user)?;
         state.granted_acl = true;
         save_state(&state)?;
-        create_share(folder, share, user)?;
+        create_share(folder, share, user, state.created_share && !state.reused)?;
         state.created_share = true;
         save_state(&state)?;
         if !state.created_firewall && !firewall::rule_exists(RULE_SMB) {
@@ -441,8 +441,11 @@ fn grant_folder(folder: &Path, user: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn create_share(folder: &Path, share: &str, user: &str) -> Result<()> {
+fn create_share(folder: &Path, share: &str, user: &str, already_ours: bool) -> Result<()> {
     if share_exists(share) {
+        if already_ours {
+            return Ok(());
+        }
         return Err(StfError::new(format!(
             "共用「{share}」已經存在。StF 不會刪除或改寫原有的共用。若要沿用，請在接收設定選擇它。"
         )));

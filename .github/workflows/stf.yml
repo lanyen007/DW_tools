@@ -111,7 +111,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $env:STF_EXE = (Resolve-Path 'dist\StF\StF.exe').Path
-          pwsh -File .\ci\health.ps1
+          $health = Start-Process -FilePath pwsh -ArgumentList @('-File','.\ci\health.ps1') -PassThru -NoNewWindow
+          if (-not $health.WaitForExit(240000)) {
+            $health.Kill()
+            throw 'health check timed out'
+          }
+          if ($health.ExitCode -ne 0) { throw "health check failed with $($health.ExitCode)" }
 
       - name: Start exe and capture screenshots
         id: shots

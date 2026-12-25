@@ -157,7 +157,7 @@ function Click-ReceiveTab {
   $origin.X = 0
   $origin.Y = 0
   [void][StFWin]::ClientToScreen($script:MainHwnd, [ref]$origin)
-  foreach ($x in @(210, 250, 290, 330)) {
+  foreach ($x in @(250, 270, 290)) {
     $pagePath = Join-Path $data 'gui-page.txt'
     if ((Test-Path -LiteralPath $pagePath) -and ((Get-Content -LiteralPath $pagePath -Raw).Trim() -eq 'receive')) { return }
     [void][StFWin]::SetCursorPos($origin.X + $x, $origin.Y + 28)

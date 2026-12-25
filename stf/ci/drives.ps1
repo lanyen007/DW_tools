@@ -93,6 +93,10 @@ if ($mounted) {
     if (Get-SmbShare -Name 'StFDiskShare' -ErrorAction SilentlyContinue) { throw 'share remained after undo' }
     Write-Host "VHD_ACCOUNT_SID_AFTER_UNDO $(Account-Sid 'Scan.Disk')"
     Write-SmbState 'after-vhd-undo'
+    $left = @(Get-SmbSession -ErrorAction SilentlyContinue | Where-Object { $_.ClientUserName -like '*\Scan.Disk' })
+    if ($left.Count -ne 0) { throw 'undo left the StF account SMB session open' }
+    $others = @(Get-SmbSession -ErrorAction SilentlyContinue | Where-Object { $_.ClientUserName -notlike '*\Scan.Disk' })
+    Write-Host "OTHER_SESSIONS_AFTER_UNDO $($others.Count)"
     Write-Host 'VHD_SHARE_OK'
   } catch {
     Clear-DiskShare

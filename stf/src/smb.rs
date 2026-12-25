@@ -151,7 +151,11 @@ pub fn undo_share() -> Result<()> {
                 .status();
         }
         if state.created_user && !state.reused {
+            // A deleted account can leave an SMB session for the old SID. Recreating the same
+            // name makes a new SID, and localhost may reuse that old session and deny access.
+            close_sessions_for_user(&state.user);
             delete_local_user(&state.user);
+            close_sessions_for_user(&state.user);
         }
         if state.created_firewall {
             let _ = firewall::delete_rule(RULE_SMB);
@@ -400,6 +404,75 @@ fn delete_local_user(user: &str) {
     unsafe {
         NetUserDel(std::ptr::null(), name.as_ptr());
     }
+}
+
+/// Close SMB sessions for one local account. Other accounts' sessions are left alone.
+#[cfg(windows)]
+fn close_sessions_for_user(user: &str) {
+    use windows_sys::Win32::NetworkManagement::NetManagement::{
+        NetApiBufferFree, MAX_PREFERRED_LENGTH,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{NetSessionDel, NetSessionEnum, SESSION_INFO_502};
+    let want = user.to_lowercase();
+    let mut resume = 0u32;
+    loop {
+        let mut buf: *mut u8 = std::ptr::null_mut();
+        let mut read = 0u32;
+        let mut total = 0u32;
+        let status = unsafe {
+            NetSessionEnum(
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                502,
+                &mut buf,
+                MAX_PREFERRED_LENGTH,
+                &mut read,
+                &mut total,
+                &mut resume,
+            )
+        };
+        if buf.is_null() {
+            break;
+        }
+        let rows = unsafe { std::slice::from_raw_parts(buf as *const SESSION_INFO_502, read as usize) };
+        let mut victims = Vec::new();
+        for row in rows {
+            let name = unsafe { pwstr_to_string(row.sesi502_username) };
+            let short = name.rsplit(['\\', '/']).next().unwrap_or(&name).to_lowercase();
+            if short == want {
+                victims.push((
+                    unsafe { pwstr_to_string(row.sesi502_cname) },
+                    name,
+                ));
+            }
+        }
+        unsafe {
+            NetApiBufferFree(buf as _);
+        }
+        for (client, name) in victims {
+            let client_w = wide(&client);
+            let name_w = wide(&name);
+            unsafe {
+                NetSessionDel(std::ptr::null(), client_w.as_ptr(), name_w.as_ptr());
+            }
+        }
+        if status != 234 || read == 0 {
+            break;
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe fn pwstr_to_string(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while *ptr.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
 }
 
 #[cfg(windows)]

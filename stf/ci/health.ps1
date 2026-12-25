@@ -97,17 +97,27 @@ try {
   Get-NetAdapter | ForEach-Object { Write-Host "ADAPTER $($_.ifIndex) $($_.Status) $($_.InterfaceDescription)" }
   # Use an adapter that is already up and is not the default route. Do not install a new adapter,
   # and do not add an address to the runner's primary adapter.
-  $adapter = Get-NetAdapter | Where-Object {
+  $candidates = @(Get-NetAdapter | Where-Object {
     $_.Status -eq 'Up' -and $_.ifIndex -ne $defaultIndex -and $_.InterfaceDescription -notlike '*Loopback*'
-  } | Select-Object -First 1
-  if (-not $adapter) { throw 'no non-primary adapter available for the network-change test' }
-  if ($adapter.ifIndex -eq $defaultIndex) { throw 'refusing to change the runner primary adapter' }
-  if ($adapter.Status -ne 'Up') { Enable-NetAdapter -Name $adapter.Name -Confirm:$false }
-  Write-Host "TEST_ADAPTER $($adapter.Name)"
+  })
+  if ($candidates.Count -lt 1) { throw 'no non-primary adapter available for the network-change test' }
   $before = (Check-Lines).Count
   $addStarted = Get-Date
-  New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.21' -PrefixLength 32 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
-  New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.22' -PrefixLength 32 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+  $addedIp = $false
+  foreach ($adapter in $candidates) {
+    if ($adapter.ifIndex -eq $defaultIndex) { continue }
+    try {
+      New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.21' -PrefixLength 32 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+      New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '10.255.254.22' -PrefixLength 32 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+      Write-Host "TEST_ADAPTER $($adapter.Name)"
+      $addedIp = $true
+      break
+    } catch {
+      Write-Host "address change skipped on $($adapter.Name): $($_.Exception.Message)"
+      Remove-NetIPAddress -IPAddress '10.255.254.21' -Confirm:$false -ErrorAction SilentlyContinue
+    }
+  }
+  if (-not $addedIp) { throw 'could not add a temporary address on a non-primary adapter' }
   Write-Host ("TEST_ADDRESS_ADDED ms=" + [int]((Get-Date) - $addStarted).TotalMilliseconds)
   $deadline = (Get-Date).AddSeconds(15)
   do {

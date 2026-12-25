@@ -43,8 +43,9 @@ impl ServiceHub {
     }
 
     fn start_sftp(&mut self, cfg: &AppConfig) -> Result<()> {
+        crate::credentials::validate_username(crate::credentials::AccountKind::Sftp, &cfg.sftp_user)?;
         let pass = cfg.sftp_password()?;
-        AppConfig::require_password(&pass)?;
+        crate::credentials::validate_password(crate::credentials::AccountKind::Sftp, &pass)?;
         let server = SftpServer::start(SftpConfig {
             root: cfg.scan_folder.clone(),
             user: cfg.sftp_user.clone(),
@@ -60,8 +61,9 @@ impl ServiceHub {
     }
 
     fn start_ftp(&mut self, cfg: &AppConfig) -> Result<()> {
+        crate::credentials::validate_username(crate::credentials::AccountKind::Ftp, &cfg.ftp_user)?;
         let pass = cfg.ftp_password()?;
-        AppConfig::require_password(&pass)?;
+        crate::credentials::validate_password(crate::credentials::AccountKind::Ftp, &pass)?;
         let server = FtpServer::start(FtpConfig {
             root: cfg.scan_folder.clone(),
             user: cfg.ftp_user.clone(),

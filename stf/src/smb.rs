@@ -58,15 +58,14 @@ pub fn is_admin() -> bool {
 }
 
 pub fn setup_share(folder: &Path, share: &str, user: &str, password: &str) -> Result<SmbInfo> {
-    if password.is_empty() {
-        return Err(StfError::new("SMB 密碼不可空白。"));
-    }
-    if user.eq_ignore_ascii_case("guest") || user.eq_ignore_ascii_case("anonymous") {
-        return Err(StfError::new("不可使用 Guest 或匿名帳戶。"));
+    crate::credentials::validate_username(crate::credentials::AccountKind::Smb, user)?;
+    crate::credentials::validate_password(crate::credentials::AccountKind::Smb, password)?;
+    if share.trim().is_empty() || share.chars().any(|c| "\\/:*?\"<>|".contains(c)) {
+        return Err(StfError::new("共用名稱不可空白，也不可包含 \\ / : * ? \" < > |。"));
     }
     #[cfg(not(windows))]
     {
-        let _ = (folder, share, user);
+        let _ = (folder, share, user, password);
         return Err(StfError::new("SMB 共用只能在 Windows 上建立。"));
     }
     #[cfg(windows)]
@@ -74,22 +73,44 @@ pub fn setup_share(folder: &Path, share: &str, user: &str, password: &str) -> Re
         if !is_admin() {
             return Err(StfError::new("建立 SMB 共用需要系統管理員權限。"));
         }
+        let previous = load_state();
+        if let Some(prev) = &previous {
+            if prev.created_user && !prev.user.eq_ignore_ascii_case(user) {
+                return Err(StfError::new(
+                    "目前已有 StF 建立的掃描帳戶。若要改用別的名稱，請先按「復原 SMB 設定」。",
+                ));
+            }
+        }
+        let owned = previous
+            .as_ref()
+            .map(|s| s.created_user && s.user.eq_ignore_ascii_case(user))
+            .unwrap_or(false);
+        if user_exists(user) && !owned {
+            return Err(StfError::new(format!(
+                "「{user}」已經是這台電腦上的帳戶。StF 不會更改既有帳戶的密碼。請改用另一個尚未使用的名稱。"
+            )));
+        }
+
         std::fs::create_dir_all(folder)?;
-        let mut state = SmbState {
-            folder: folder.to_string_lossy().into_owned(),
-            share: share.to_string(),
-            user: user.to_string(),
-            ..Default::default()
-        };
+        let mut state = previous.unwrap_or_default();
+        state.folder = folder.to_string_lossy().into_owned();
+        state.share = share.to_string();
+        state.user = user.to_string();
 
         ensure_server_service()?;
-        let created_user = ensure_local_user(user, password)?;
-        state.created_user = created_user;
+        let created_now = ensure_local_user(user, password, owned)?;
+        if created_now {
+            state.created_user = true;
+        }
+        // Record ownership immediately so a later failure can still be undone.
+        save_state(&state)?;
         grant_folder(folder, user)?;
         state.granted_acl = true;
+        save_state(&state)?;
         create_share(folder, share, user)?;
         state.created_share = true;
-        if !firewall::rule_exists(RULE_SMB) {
+        save_state(&state)?;
+        if !state.created_firewall && !firewall::rule_exists(RULE_SMB) {
             firewall::add_tcp_rule(RULE_SMB, "445")?;
             state.created_firewall = true;
         }
@@ -122,7 +143,7 @@ pub fn undo_share() -> Result<()> {
                 .status();
         }
         if state.created_user {
-            let _ = Command::new("net").args(["user", &state.user, "/delete"]).status();
+            delete_local_user(&state.user);
         }
         if state.created_firewall {
             let _ = firewall::delete_rule(RULE_SMB);
@@ -143,13 +164,15 @@ pub fn share_exists(share: &str) -> bool {
 }
 
 pub fn user_exists(user: &str) -> bool {
-    Command::new("net")
-        .args(["user", user])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    #[cfg(windows)]
+    {
+        user_exists_api(user)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = user;
+        false
+    }
 }
 
 fn info_from(folder: &Path, share: &str, user: &str) -> SmbInfo {
@@ -192,29 +215,129 @@ fn ensure_server_service() -> Result<()> {
 }
 
 #[cfg(windows)]
-fn ensure_local_user(user: &str, password: &str) -> Result<bool> {
-    let existed = user_exists(user);
-    let status = if existed {
-        Command::new("net").args(["user", user, password]).status()
+fn ensure_local_user(user: &str, password: &str, owned: bool) -> Result<bool> {
+    if owned {
+        set_local_password(user, password)?;
+        Ok(false)
     } else {
-        Command::new("net")
-            .args([
-                "user",
-                user,
-                password,
-                "/add",
-                "/passwordchg:no",
-                "/expires:never",
-                "/active:yes",
-                "/comment:StF Scan to Folder dedicated account",
-            ])
-            .status()
-    };
-    match status {
-        Ok(s) if s.success() => Ok(!existed),
-        Ok(_) => Err(StfError::new("建立或更新掃描專用帳戶失敗。")),
-        Err(e) => Err(StfError::new(format!("建立掃描專用帳戶失敗：{e}"))),
+        create_local_user(user, password)?;
+        Ok(true)
     }
+}
+
+#[cfg(windows)]
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn user_exists_api(user: &str) -> bool {
+    use windows_sys::Win32::NetworkManagement::NetManagement::{
+        NetApiBufferFree, NetUserGetInfo,
+    };
+    let name = wide(user);
+    let mut buf: *mut u8 = std::ptr::null_mut();
+    let status = unsafe { NetUserGetInfo(std::ptr::null(), name.as_ptr(), 1, &mut buf) };
+    if !buf.is_null() {
+        unsafe {
+            NetApiBufferFree(buf as _);
+        }
+    }
+    status == 0
+}
+
+#[cfg(windows)]
+fn create_local_user(user: &str, password: &str) -> Result<()> {
+    use windows_sys::Win32::NetworkManagement::NetManagement::{
+        NetUserAdd, UF_DONT_EXPIRE_PASSWD, UF_NORMAL_ACCOUNT, UF_SCRIPT, USER_INFO_1, USER_PRIV_USER,
+    };
+    let mut name = wide(user);
+    let mut pass = wide(password);
+    let mut comment = wide("StF Scan to Folder dedicated account");
+    let info = USER_INFO_1 {
+        usri1_name: name.as_mut_ptr(),
+        usri1_password: pass.as_mut_ptr(),
+        usri1_password_age: 0,
+        usri1_priv: USER_PRIV_USER,
+        usri1_home_dir: std::ptr::null_mut(),
+        usri1_comment: comment.as_mut_ptr(),
+        usri1_flags: UF_SCRIPT | UF_DONT_EXPIRE_PASSWD | UF_NORMAL_ACCOUNT,
+        usri1_script_path: std::ptr::null_mut(),
+    };
+    let mut parm = 0u32;
+    let status = unsafe {
+        NetUserAdd(
+            std::ptr::null(),
+            1,
+            &info as *const USER_INFO_1 as *const u8,
+            &mut parm,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(account_error(status, "建立掃描專用帳戶失敗"))
+    }
+}
+
+#[cfg(windows)]
+fn set_local_password(user: &str, password: &str) -> Result<()> {
+    use windows_sys::Win32::NetworkManagement::NetManagement::{NetUserSetInfo, USER_INFO_1003};
+    let name = wide(user);
+    let mut pass = wide(password);
+    let info = USER_INFO_1003 {
+        usri1003_password: pass.as_mut_ptr(),
+    };
+    let mut parm = 0u32;
+    let status = unsafe {
+        NetUserSetInfo(
+            std::ptr::null(),
+            name.as_ptr(),
+            1003,
+            &info as *const USER_INFO_1003 as *const u8,
+            &mut parm,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(account_error(status, "更新掃描專用帳戶密碼失敗"))
+    }
+}
+
+#[cfg(windows)]
+fn delete_local_user(user: &str) {
+    use windows_sys::Win32::NetworkManagement::NetManagement::NetUserDel;
+    let name = wide(user);
+    unsafe {
+        NetUserDel(std::ptr::null(), name.as_ptr());
+    }
+}
+
+#[cfg(windows)]
+fn account_error(status: u32, prefix: &str) -> StfError {
+    use windows_sys::Win32::NetworkManagement::NetManagement::{
+        NERR_BadUsername, NERR_PasswordFilterError, NERR_PasswordHistConflict, NERR_PasswordTooLong,
+        NERR_PasswordTooShort, NERR_UserExists,
+    };
+    let detail = if status == NERR_BadUsername {
+        "使用者名稱不符合 Windows 規則。"
+    } else if status == NERR_UserExists {
+        "這個名稱已經有帳戶。請改用另一個名稱。"
+    } else if status == NERR_PasswordTooShort {
+        "密碼太短，不符合這台電腦的 Windows 密碼原則。"
+    } else if status == NERR_PasswordTooLong {
+        "密碼太長，不符合這台電腦的 Windows 密碼原則。"
+    } else if status == NERR_PasswordHistConflict {
+        "這個密碼最近用過，Windows 不接受。請換一個密碼。"
+    } else if status == NERR_PasswordFilterError {
+        "密碼不符合這台電腦的 Windows 密碼原則。請改用較長、並包含大小寫或數字的密碼。"
+    } else if status == 5 {
+        "沒有權限建立或修改帳戶。請以系統管理員身分再試一次。"
+    } else {
+        "Windows 拒絕了這組帳戶設定。"
+    };
+    StfError::new(format!("{prefix}：{detail}"))
 }
 
 #[cfg(windows)]

@@ -7,8 +7,8 @@ $scans = Join-Path $root '掃描資料夾'
 New-Item -ItemType Directory -Path $data, $scans -Force | Out-Null
 $env:STF_DATA_DIR = $data
 $env:STF_SCAN_FOLDER = $scans
-$env:STF_USER = 'stfscan'
-$env:STF_PASSWORD = 'ScanPass9x'
+$env:STF_USER = 'office.scan'
+$env:STF_PASSWORD = 'OfficeScan#2026Long'
 $env:STF_ENABLE_SFTP = '1'
 $env:STF_ENABLE_FTP = '1'
 $env:STF_SFTP_PORT = '2222'
@@ -48,11 +48,11 @@ try {
 
   python -c "import ftplib,sys; ftp=ftplib.FTP(); ftp.connect('127.0.0.1',2121,timeout=10); 
 try:
-    ftp.login('stfscan','wrong-password');
+    ftp.login('office.scan','wrong-password');
     raise SystemExit('FTP wrong password was accepted')
 except ftplib.error_perm:
     print('FTP_BAD_PASSWORD_OK')
-ftp.login('stfscan','ScanPass9x')
+ftp.login('office.scan','OfficeScan#2026Long')
 ftp.set_pasv(True)
 from io import BytesIO
 ftp.storbinary('STOR 掃描測試.txt', BytesIO('中文內容'.encode('utf-8')))
@@ -81,8 +81,8 @@ def readline():
         buf += chunk
     return buf.decode('utf-8', 'replace')
 print(readline())
-f.write(b'USER stfscan\r\n'); print(readline())
-f.write(b'PASS ScanPass9x\r\n'); print(readline())
+f.write(b'USER office.scan\r\n'); print(readline())
+f.write(b'PASS OfficeScan#2026Long\r\n'); print(readline())
 f.write(b'PASV\r\n')
 pasv = readline(); print(pasv)
 inside = pasv[pasv.find('(')+1:pasv.find(')')]
@@ -103,11 +103,11 @@ time.sleep(0.5)
 client = paramiko.SSHClient()
 client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 try:
-    client.connect('127.0.0.1', port=2222, username='stfscan', password='wrong', timeout=10, allow_agent=False, look_for_keys=False)
+    client.connect('127.0.0.1', port=2222, username='office.scan', password='wrong', timeout=10, allow_agent=False, look_for_keys=False)
     raise SystemExit('SFTP wrong password was accepted')
 except paramiko.AuthenticationException:
     print('SFTP_BAD_PASSWORD_OK')
-client.connect('127.0.0.1', port=2222, username='stfscan', password='ScanPass9x', timeout=10, allow_agent=False, look_for_keys=False)
+client.connect('127.0.0.1', port=2222, username='office.scan', password='OfficeScan#2026Long', timeout=10, allow_agent=False, look_for_keys=False)
 sftp = client.open_sftp()
 pdf = b'%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n'
 sftp.putfo(io.BytesIO(pdf), '多頁掃描.pdf')
@@ -138,8 +138,8 @@ finally {
 
 # SMB setup, write as dedicated account, undo
 $share = 'StFCiShare'
-$user = 'StFCiUser'
-$pass = 'CiScanPass9'
+$user = 'Scan.Office'
+$pass = 'OfficeScan#2026Long'
 $smbFolder = Join-Path $env:RUNNER_TEMP 'StF SMB 掃描'
 New-Item -ItemType Directory -Path $smbFolder -Force | Out-Null
 $env:STF_SCAN_FOLDER = $smbFolder
@@ -148,9 +148,51 @@ $env:STF_SMB_USER = $user
 $env:STF_SMB_PASSWORD = $pass
 cmd /c "net share $share /delete /y" | Out-Null
 cmd /c "net user $user /delete" | Out-Null
+# A pre-existing account must be refused, and its old password must keep working.
+$keepUser = 'StFKeepMe'
+$keepPass = 'KeepOldPass#9'
+cmd /c "net user $keepUser /delete" | Out-Null
+$createdKeep = cmd /c "net user $keepUser $keepPass /add"
+Write-Host $createdKeep
+if ($LASTEXITCODE -ne 0) { throw 'could not create the pre-existing test account' }
+$env:STF_SMB_USER = $keepUser
+$env:STF_SMB_PASSWORD = 'ShouldNotApply#9'
+$refuse = & $exe --smb-setup 2>&1 | Out-String
+Write-Host $refuse
+if ($LASTEXITCODE -eq 0 -or $refuse -like '*SMB_SETUP_OK*') { throw 'setup changed or accepted a pre-existing account' }
+if ($refuse -notlike '*不會更改既有帳戶*') { throw "refusal message was not the expected Chinese text`n$refuse" }
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class StFLogon {
+  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool LogonUser(string user, string domain, string pass, int type, int provider, out IntPtr token);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+}
+"@
+$token = [IntPtr]::Zero
+$oldOk = [StFLogon]::LogonUser($keepUser, $env:COMPUTERNAME, $keepPass, 3, 0, [ref]$token)
+if ($token -ne [IntPtr]::Zero) { [void][StFLogon]::CloseHandle($token) }
+if (-not $oldOk) { throw 'pre-existing account old password no longer works' }
+$token = [IntPtr]::Zero
+$newOk = [StFLogon]::LogonUser($keepUser, $env:COMPUTERNAME, 'ShouldNotApply#9', 3, 0, [ref]$token)
+if ($token -ne [IntPtr]::Zero) { [void][StFLogon]::CloseHandle($token) }
+if ($newOk) { throw 'pre-existing account accepted the password StF was told to use' }
+cmd /c "net user $keepUser /delete" | Out-Null
+Write-Host 'SMB_EXISTING_ACCOUNT_OK'
+
+$env:STF_SMB_USER = $user
+$env:STF_SMB_PASSWORD = $pass
 $setup = & $exe --smb-setup | Out-String
 Write-Host $setup
 if ($setup -notlike '*SMB_SETUP_OK*') { throw "SMB setup failed`n$setup" }
+# Second setup must keep ownership, and a password longer than 14 characters must not hang.
+$pass2 = 'OfficeScan#2026Longer'
+$env:STF_SMB_PASSWORD = $pass2
+$setup2 = & $exe --smb-setup | Out-String
+Write-Host $setup2
+if ($setup2 -notlike '*SMB_SETUP_OK*') { throw "second SMB setup failed`n$setup2" }
+$pass = $pass2
 if (-not (Get-SmbShare -Name $share -ErrorAction SilentlyContinue)) { throw 'SMB share missing after setup' }
 $rule = netsh advfirewall firewall show rule name=StF-SMB-In | Out-String
 if ($rule -notlike '*StF-SMB-In*') { throw 'SMB firewall rule missing' }

@@ -112,7 +112,8 @@ fn cli_smb_setup() -> stf::Result<()> {
     } else {
         cfg.smb_password()?
     };
-    AppConfig::require_password(&password)?;
+    stf::credentials::validate_username(stf::credentials::AccountKind::Smb, &cfg.smb_user)?;
+    stf::credentials::validate_password(stf::credentials::AccountKind::Smb, &password)?;
     cfg.set_smb_password(&password)?;
     smb::setup_share(&cfg.scan_folder, &cfg.smb_share, &cfg.smb_user, &password)?;
     cfg.smb_ready = true;

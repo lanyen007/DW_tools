@@ -57,12 +57,19 @@ jobs:
           Write-Host "ZIP_SHA256 $hash"
 
       - name: End-to-end receive and SMB checks
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           $ErrorActionPreference = 'Stop'
           python -m pip install --disable-pip-version-check paramiko | Out-Host
           $env:STF_EXE = (Resolve-Path 'dist\StF\StF.exe').Path
           pwsh -File .\ci\e2e.ps1
+
+      - name: GUI start, tray close, and second start
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:STF_EXE = (Resolve-Path 'dist\StF\StF.exe').Path
+          pwsh -File .\ci\lifecycle.ps1
 
       - name: Start exe and capture screenshots
         timeout-minutes: 5

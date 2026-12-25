@@ -39,6 +39,9 @@ pub struct StfApp {
     smb_password_edit: String,
     sftp_password_edit: String,
     ftp_password_edit: String,
+    show_smb_password: bool,
+    show_sftp_password: bool,
+    show_ftp_password: bool,
     rename_edit: String,
     category_edit: String,
     preview_rx: Option<Receiver<(PathBuf, PreviewDoc)>>,
@@ -85,6 +88,9 @@ impl StfApp {
             smb_password_edit: String::new(),
             sftp_password_edit: String::new(),
             ftp_password_edit: String::new(),
+            show_smb_password: false,
+            show_sftp_password: false,
+            show_ftp_password: false,
             rename_edit: String::new(),
             category_edit: String::new(),
             preview_rx: None,
@@ -509,6 +515,8 @@ impl StfApp {
     fn ui_receive(&mut self, ui: &mut egui::Ui) {
         ui.heading("接收設定");
         ui.label("SMB 是主要方式，使用 Windows 內建檔案共用。建立或復原共用時才需要系統管理員權限。");
+        ui.label("使用者名稱和密碼都可以自己輸入。也可以按「產生密碼」，再按「顯示密碼」核對剛才輸入的內容。");
+        ui.label("SMB 帳戶必須是尚未使用的名稱。若輸入您自己的 Windows 登入名稱，StF 會拒絕，不會更改那個帳戶的密碼。");
         ui.separator();
         ui.label("SMB");
         ui.horizontal(|ui| {
@@ -517,13 +525,13 @@ impl StfApp {
             ui.label("專用帳戶");
             ui.text_edit_singleline(&mut self.cfg.smb_user);
         });
-        ui.horizontal(|ui| {
-            ui.label("密碼");
-            ui.add(egui::TextEdit::singleline(&mut self.smb_password_edit).password(true));
-            if ui.button("產生密碼").clicked() {
-                self.smb_password_edit = secrets::generate_password();
-            }
-        });
+        password_row(
+            ui,
+            "密碼",
+            &mut self.smb_password_edit,
+            &mut self.show_smb_password,
+            "產生密碼",
+        );
         ui.horizontal(|ui| {
             if ui.button("建立 SMB 共用").clicked() {
                 self.setup_smb();
@@ -541,13 +549,13 @@ impl StfApp {
             ui.label("使用者");
             ui.text_edit_singleline(&mut self.cfg.sftp_user);
         });
-        ui.horizontal(|ui| {
-            ui.label("密碼");
-            ui.add(egui::TextEdit::singleline(&mut self.sftp_password_edit).password(true));
-            if ui.button("產生 SFTP 密碼").clicked() {
-                self.sftp_password_edit = secrets::generate_password();
-            }
-        });
+        password_row(
+            ui,
+            "密碼",
+            &mut self.sftp_password_edit,
+            &mut self.show_sftp_password,
+            "產生 SFTP 密碼",
+        );
         ui.checkbox(
             &mut self.cfg.sftp_legacy_algorithms,
             "允許舊型 SSH 演算法（預設關閉。只在舊影印機無法連線時才開啟）",
@@ -570,13 +578,13 @@ impl StfApp {
             ui.label("使用者");
             ui.text_edit_singleline(&mut self.cfg.ftp_user);
         });
-        ui.horizontal(|ui| {
-            ui.label("密碼");
-            ui.add(egui::TextEdit::singleline(&mut self.ftp_password_edit).password(true));
-            if ui.button("產生 FTP 密碼").clicked() {
-                self.ftp_password_edit = secrets::generate_password();
-            }
-        });
+        password_row(
+            ui,
+            "密碼",
+            &mut self.ftp_password_edit,
+            &mut self.show_ftp_password,
+            "產生 FTP 密碼",
+        );
         ui.label(format!(
             "FTP 被動模式連接埠：{} 到 {}",
             self.cfg.ftp_pasv_start, self.cfg.ftp_pasv_end
@@ -591,7 +599,17 @@ impl StfApp {
     }
 
     fn setup_smb(&mut self) {
-        if let Err(e) = AppConfig::require_password(&self.smb_password_edit) {
+        if let Err(e) = stf::credentials::validate_username(
+            stf::credentials::AccountKind::Smb,
+            &self.cfg.smb_user,
+        ) {
+            self.hub.last_error = e.message;
+            return;
+        }
+        if let Err(e) = stf::credentials::validate_password(
+            stf::credentials::AccountKind::Smb,
+            &self.smb_password_edit,
+        ) {
             self.hub.last_error = e.message;
             return;
         }
@@ -644,15 +662,39 @@ impl StfApp {
     }
 
     fn save_and_apply(&mut self) {
+        if self.cfg.sftp_enabled {
+            if let Err(e) = stf::credentials::validate_username(
+                stf::credentials::AccountKind::Sftp,
+                &self.cfg.sftp_user,
+            ) {
+                self.hub.last_error = e.message;
+                return;
+            }
+        }
+        if self.cfg.ftp_enabled {
+            if let Err(e) = stf::credentials::validate_username(
+                stf::credentials::AccountKind::Ftp,
+                &self.cfg.ftp_user,
+            ) {
+                self.hub.last_error = e.message;
+                return;
+            }
+        }
         if !self.sftp_password_edit.is_empty() {
-            if let Err(e) = AppConfig::require_password(&self.sftp_password_edit) {
+            if let Err(e) = stf::credentials::validate_password(
+                stf::credentials::AccountKind::Sftp,
+                &self.sftp_password_edit,
+            ) {
                 self.hub.last_error = e.message;
                 return;
             }
             let _ = self.cfg.set_sftp_password(&self.sftp_password_edit);
         }
         if !self.ftp_password_edit.is_empty() {
-            if let Err(e) = AppConfig::require_password(&self.ftp_password_edit) {
+            if let Err(e) = stf::credentials::validate_password(
+                stf::credentials::AccountKind::Ftp,
+                &self.ftp_password_edit,
+            ) {
                 self.hub.last_error = e.message;
                 return;
             }
@@ -755,6 +797,24 @@ impl StfApp {
         ui.label("6. 刪除的檔案會進入資源回收筒。");
         ui.label("詳細步驟請看壓縮檔裡的「使用說明.txt」。");
     }
+}
+
+fn password_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    password: &mut String,
+    show: &mut bool,
+    generate_label: &str,
+) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.add(egui::TextEdit::singleline(password).password(!*show));
+        ui.checkbox(show, "顯示密碼");
+        if ui.button(generate_label).clicked() {
+            *password = secrets::generate_password();
+            *show = true;
+        }
+    });
 }
 
 fn copy_row(ui: &mut egui::Ui, label: &str, value: &str) {

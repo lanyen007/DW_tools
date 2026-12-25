@@ -1,4 +1,4 @@
-use crate::error::{Result, StfError};
+use crate::error::Result;
 use crate::paths;
 use crate::secrets;
 use serde::{Deserialize, Serialize};
@@ -98,12 +98,6 @@ impl AppConfig {
     }
 
     pub fn require_password(password: &str) -> Result<()> {
-        if password.trim().is_empty() {
-            return Err(StfError::new("請設定密碼，不可空白。"));
-        }
-        if password.len() < 8 {
-            return Err(StfError::new("密碼至少 8 個字元。"));
-        }
-        Ok(())
+        crate::credentials::validate_password(crate::credentials::AccountKind::Smb, password)
     }
 }

@@ -77,7 +77,7 @@ try {
   Wait-Port 2224 20
   $deadline = (Get-Date).AddSeconds(20)
   while ((Check-Lines).Count -lt 1 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-  $lines = Check-Lines
+  $lines = @(Check-Lines)
   if ($lines.Count -lt 1 -or $lines[0] -notlike '*reason=startup*') { throw "startup check missing: $($lines -join ' | ')" }
   Write-Host 'STARTUP_CHECK_OK'
 

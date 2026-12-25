@@ -139,7 +139,7 @@ finally {
 # SMB setup, write as dedicated account, undo
 $share = 'StFCiShare'
 $user = 'Scan.Office'
-$pass = 'OfficeScan#2026Long'
+$pass = 'BlueRiver#2026Long'
 $smbFolder = Join-Path $env:RUNNER_TEMP 'StF SMB 掃描'
 New-Item -ItemType Directory -Path $smbFolder -Force | Out-Null
 $env:STF_SCAN_FOLDER = $smbFolder
@@ -181,13 +181,25 @@ if ($newOk) { throw 'pre-existing account accepted the password StF was told to 
 cmd /c "net user $keepUser /delete" | Out-Null
 Write-Host 'SMB_EXISTING_ACCOUNT_OK'
 
+# A password that contains the account name must be refused, and must not leave an account or share.
+$env:STF_SMB_USER = $user
+$env:STF_SMB_PASSWORD = 'OfficeScan#2026Long'
+$named = & $exe --smb-setup 2>&1 | Out-String
+Write-Host $named
+if ($LASTEXITCODE -eq 0 -or $named -like '*SMB_SETUP_OK*') { throw 'setup accepted a password that contains the account name' }
+if ($named -notlike '*帳戶名稱*') { throw "account-name refusal was unclear`n$named" }
+$leftUser = cmd /c "net user $user"
+if ($LASTEXITCODE -eq 0) { throw 'failed setup left the account behind' }
+if (Get-SmbShare -Name $share -ErrorAction SilentlyContinue) { throw 'failed setup left the share behind' }
+Write-Host 'SMB_ACCOUNT_NAME_PASSWORD_OK'
+
 $env:STF_SMB_USER = $user
 $env:STF_SMB_PASSWORD = $pass
 $setup = & $exe --smb-setup | Out-String
 Write-Host $setup
 if ($setup -notlike '*SMB_SETUP_OK*') { throw "SMB setup failed`n$setup" }
 # Second setup must keep ownership, and a password longer than 14 characters must not hang.
-$pass2 = 'OfficeScan#2026Longer'
+$pass2 = 'BlueRiver#2026Longer'
 $env:STF_SMB_PASSWORD = $pass2
 $setup2 = & $exe --smb-setup | Out-String
 Write-Host $setup2

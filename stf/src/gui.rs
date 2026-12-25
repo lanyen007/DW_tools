@@ -286,6 +286,12 @@ impl StfApp {
             return;
         };
         shots.frames += 1;
+        if shots.waiting && shots.frames > 90 {
+            eprintln!("截圖沒有完成：視窗沒有交出畫面。");
+            self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if std::env::var("STF_SHOT_REUSE").ok().as_deref() == Some("1") {
             self.page = Page::Receive;
         }
@@ -1330,6 +1336,13 @@ impl StfApp {
             self.hub.last_error = e.message;
             return;
         }
+        if let Err(e) = stf::credentials::reject_password_with_account(
+            &self.cfg.smb_user,
+            &self.smb_password_edit,
+        ) {
+            self.hub.last_error = e.message;
+            return;
+        }
         if let Err(e) = self.cfg.set_smb_password(&self.smb_password_edit) {
             self.hub.last_error = e.message;
             return;
@@ -1887,15 +1900,18 @@ pub fn run_gui(cfg: AppConfig, start_hidden: bool, instance: InstanceGuard) -> e
     if start_hidden {
         viewport = viewport.with_visible(false);
     }
-    let _instance = instance;
     let attempts = [
         (eframe::Renderer::Wgpu, eframe::HardwareAcceleration::Preferred),
         (eframe::Renderer::Wgpu, eframe::HardwareAcceleration::Off),
         (eframe::Renderer::Glow, eframe::HardwareAcceleration::Preferred),
         (eframe::Renderer::Glow, eframe::HardwareAcceleration::Off),
     ];
+    let mut instance = Some(instance);
     let mut last = String::new();
     for (renderer, accel) in attempts {
+        let Some(guard) = instance.take().or_else(InstanceGuard::acquire) else {
+            return Ok(());
+        };
         let options = eframe::NativeOptions {
             viewport: viewport.clone(),
             renderer,
@@ -1906,7 +1922,7 @@ pub fn run_gui(cfg: AppConfig, start_hidden: bool, instance: InstanceGuard) -> e
         match eframe::run_native(
             "StF 掃描到資料夾",
             options,
-            Box::new(move |cc| Ok(Box::new(StfApp::new(cc, cfg2, None, start_hidden)))),
+            Box::new(move |cc| Ok(Box::new(StfApp::new(cc, cfg2, Some(guard), start_hidden)))),
         ) {
             Ok(()) => return Ok(()),
             Err(e) => last = e.to_string(),

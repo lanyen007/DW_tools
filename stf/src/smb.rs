@@ -66,6 +66,7 @@ pub fn is_admin() -> bool {
 pub fn setup_share(folder: &Path, share: &str, user: &str, password: &str) -> Result<SmbInfo> {
     crate::credentials::validate_username(crate::credentials::AccountKind::Smb, user)?;
     crate::credentials::validate_password(crate::credentials::AccountKind::Smb, password)?;
+    crate::credentials::reject_password_with_account(user, password)?;
     if share.trim().is_empty() || share.chars().any(|c| "\\/:*?\"<>|".contains(c)) {
         return Err(StfError::new("共用名稱不可空白，也不可包含 \\ / : * ? \" < > |。"));
     }
@@ -336,16 +337,11 @@ fn create_local_user(user: &str, password: &str) -> Result<()> {
     use windows_sys::Win32::NetworkManagement::NetManagement::{
         NetUserAdd, UF_DONT_EXPIRE_PASSWD, UF_NORMAL_ACCOUNT, UF_SCRIPT, USER_INFO_1, USER_PRIV_USER,
     };
-    // NetUserAdd reports NERR_PasswordTooShort for several policy failures, and
-    // USER_INFO_1 is documented around the old 14-character LAN Manager limit.
-    // Create the account with a short password, then set the real password.
-    let initial = if password.chars().count() > 14 {
-        temporary_password()
-    } else {
-        password.to_string()
-    };
+    // The runner accepted an unrelated password longer than 14 characters through
+    // NetUserAdd. A temporary password is unnecessary, and the earlier failure was
+    // the complexity rule against a password that contained the account name.
     let mut name = wide(user);
-    let mut pass = wide(&initial);
+    let mut pass = wide(password);
     let mut comment = wide("StF Scan to Folder dedicated account");
     let info = USER_INFO_1 {
         usri1_name: name.as_mut_ptr(),
@@ -369,21 +365,7 @@ fn create_local_user(user: &str, password: &str) -> Result<()> {
     if status != 0 {
         return Err(account_error(status, "建立掃描專用帳戶失敗"));
     }
-    if initial != password {
-        if let Err(e) = set_local_password(user, password) {
-            delete_local_user(user);
-            return Err(e);
-        }
-    }
     Ok(())
-}
-
-#[cfg(windows)]
-fn temporary_password() -> String {
-    let raw = crate::secrets::generate_password();
-    let mut chars: String = raw.chars().take(10).collect();
-    chars.push_str("Aa1#");
-    chars
 }
 
 #[cfg(windows)]
@@ -431,7 +413,7 @@ fn account_error(status: u32, prefix: &str) -> StfError {
     } else if status == NERR_UserExists {
         "這個名稱已經有帳戶。請改用另一個名稱。"
     } else if status == NERR_PasswordTooShort || status == NERR_PasswordTooLong || status == 86 || status == 1325 {
-        "這組密碼不符合這台電腦的 Windows 密碼原則。可能是長度不夠，或缺少大寫、小寫、數字、符號其中幾類。請換一組密碼。StF 不會更改電腦的密碼原則。"
+        "這組密碼不符合這台電腦的 Windows 密碼原則。可能是長度不夠、缺少大寫、小寫、數字、符號其中幾類，或密碼包含帳戶名稱。請換一組密碼。StF 不會更改電腦的密碼原則。"
     } else if status == NERR_PasswordHistConflict {
         "這個密碼最近用過，Windows 不接受。請換一個密碼。"
     } else if status == NERR_PasswordFilterError {

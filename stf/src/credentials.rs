@@ -43,6 +43,28 @@ pub fn validate_password(kind: AccountKind, password: &str) -> Result<()> {
     Ok(())
 }
 
+/// Windows complexity rejects a password that contains the account name,
+/// or any part of it longer than two characters.
+pub fn password_contains_account(user: &str, password: &str) -> bool {
+    let password = password.to_lowercase();
+    let user = user.to_lowercase();
+    if user.chars().count() > 2 && password.contains(&user) {
+        return true;
+    }
+    user.split(|c: char| !c.is_alphanumeric())
+        .filter(|part| part.chars().count() > 2)
+        .any(|part| password.contains(part))
+}
+
+pub fn reject_password_with_account(user: &str, password: &str) -> Result<()> {
+    if password_contains_account(user, password) {
+        return Err(StfError::new(
+            "這組密碼包含帳戶名稱或其中一段。Windows 密碼原則不接受這種密碼。請換一組不含帳戶名稱的密碼。",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_smb_username(user: &str) -> Result<()> {
     if user.chars().count() > 20 {
         return Err(StfError::new("SMB 使用者名稱最長 20 個字元，這是 Windows 本機帳戶的限制。"));

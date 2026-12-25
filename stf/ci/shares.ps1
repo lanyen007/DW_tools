@@ -74,7 +74,7 @@ $folderA = Join-Path $root 'share-a'
 $folderB = Join-Path $root 'share-b'
 New-Item -ItemType Directory -Path $folderA, $folderB -Force | Out-Null
 $user = 'ShareOwner'
-$pass = 'ShareOwner#2026'
+$pass = 'ShareOwn#26'
 cmd /c "net user $user /delete" | Out-Null
 $created = cmd /c "net user $user $pass /add"
 Write-Host $created
@@ -196,15 +196,15 @@ public class StFLogon2 {
   }
   Write-Host $attempt.Text
   if ($attempt.Code -ne 0) {
-    if ($attempt.Text -notlike '*密碼原則*' -or $attempt.Text -notlike '*請換一組密碼*') {
+    if ($attempt.Text -notlike '*帳戶名稱*' -and ($attempt.Text -notlike '*密碼原則*' -or $attempt.Text -notlike '*請換一組密碼*')) {
       throw "policy refusal message was unclear`n$($attempt.Text)"
     }
     if ($attempt.Text -like '*密碼太短*') { throw 'policy message only said the password was too short' }
+    $leftScanner = cmd /c "net user scanner"
+    if ($LASTEXITCODE -eq 0) { throw 'refused default setup left the scanner account' }
+    if (Get-SmbShare -Name 'SCAN' -ErrorAction SilentlyContinue) { throw 'refused default setup left the SCAN share' }
     Write-Host 'POLICY_REFUSAL_OK'
-    # Disposable CI host only: allow the default password long enough to prove creation.
-    (Get-Content -LiteralPath $export) -replace 'PasswordComplexity\s*=\s*1', 'PasswordComplexity = 0' |
-      Set-Content -LiteralPath $export -Encoding Unicode
-    secedit /configure /db (Join-Path $root 'stf-policy.sdb') /cfg $export /areas SECURITYPOLICY | Out-Null
+    # Policy stays unchanged. Prove that an allowed password can still create the share.
     $retryData = Join-Path $root 'policy-retry'
     New-Item -ItemType Directory -Path $retryData -Force | Out-Null
     $retry = Invoke-StF '--smb-setup' @{
@@ -212,16 +212,13 @@ public class StFLogon2 {
       STF_SCAN_FOLDER = $policyFolder
       STF_SMB_SHARE = 'SCAN'
       STF_SMB_USER = 'scanner'
-      STF_SMB_PASSWORD = 'scanner1234'
+      STF_SMB_PASSWORD = 'BlueRiver#9'
     }
     Write-Host $retry.Text
-    if ($retry.Text -notlike '*SMB_SETUP_OK*') { throw "default password still could not create the share`n$($retry.Text)" }
+    if ($retry.Text -notlike '*SMB_SETUP_OK*') { throw "allowed password could not create the share`n$($retry.Text)" }
     $undoDefault = Invoke-StF '--smb-undo' @{ Data = $retryData }
     if ($undoDefault.Text -notlike '*SMB_UNDO_OK*') { throw 'could not undo the default share' }
-    (Get-Content -LiteralPath $export) -replace 'PasswordComplexity\s*=\s*0', 'PasswordComplexity = 1' |
-      Set-Content -LiteralPath $export -Encoding Unicode
-    secedit /configure /db (Join-Path $root 'stf-policy.sdb') /cfg $export /areas SECURITYPOLICY | Out-Null
-    Write-Host 'DEFAULT_CREATE_AFTER_POLICY_OK'
+    Write-Host 'ALLOWED_PASSWORD_CREATE_OK'
   } else {
     if ($attempt.Text -notlike '*SMB_SETUP_OK*') { throw "default setup output was unexpected`n$($attempt.Text)" }
     $undoDefault = Invoke-StF '--smb-undo' @{ Data = $policyData }

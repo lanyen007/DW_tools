@@ -40,7 +40,7 @@ if ($defaults.Text -notlike '*sftp_user=scanner*' -or $defaults.Text -notlike '*
   throw 'SFTP and FTP did not start with the same account name'
 }
 if ($defaults.Text -notlike '*ftp_enabled=false*') { throw 'FTP was not left off' }
-if ($defaults.Text -like '*scanner1234*') { throw 'default password was printed' }
+if ($defaults.Text -like '*stfscan*' -or $defaults.Text -like '*scanner1234*') { throw 'default password was printed' }
 Write-Host 'DEFAULTS_OK'
 
 # Saved settings must survive the new defaults.
@@ -193,7 +193,7 @@ public class StFLogon2 {
     STF_SCAN_FOLDER = $policyFolder
     STF_SMB_SHARE = 'SCAN'
     STF_SMB_USER = 'scanner'
-    STF_SMB_PASSWORD = 'scanner1234'
+    STF_SMB_PASSWORD = 'stfscan'
   }
   Write-Host $attempt.Text
   if ($attempt.Code -ne 0) {
@@ -217,10 +217,18 @@ public class StFLogon2 {
         STF_SCAN_FOLDER = $policyFolder
         STF_SMB_SHARE = 'SCAN'
         STF_SMB_USER = 'scanner'
-        STF_SMB_PASSWORD = 'scanner1234'
+        STF_SMB_PASSWORD = 'stfscan'
       }
       Write-Host $retry.Text
       if ($retry.Text -notlike '*SMB_SETUP_OK*') { throw "default password could not create the share after complexity was turned off`n$($retry.Text)" }
+      $unc = '\\localhost\SCAN'
+      cmd /c "net use $unc /delete /y" | Out-Null
+      $mapped = cmd /c "net use $unc /user:scanner stfscan"
+      if ($LASTEXITCODE -ne 0) { throw "default account could not open the share`n$mapped" }
+      Set-Content -LiteralPath (Join-Path $unc 'default-write.txt') -Value 'ok' -Encoding ASCII
+      if (-not (Test-Path -LiteralPath (Join-Path $policyFolder 'default-write.txt'))) { throw 'default account could not write through SMB' }
+      cmd /c "net use $unc /delete /y" | Out-Null
+      Write-Host 'DEFAULT_SMB_WRITE_OK'
       $undoDefault = Invoke-StF '--smb-undo' @{ Data = $retryData }
       if ($undoDefault.Text -notlike '*SMB_UNDO_OK*') { throw 'could not undo the default share' }
       Write-Host 'DEFAULT_CREATE_OK'

@@ -86,6 +86,15 @@ jobs:
           $env:STF_EXE = (Resolve-Path 'dist\StF\StF.exe').Path
           pwsh -File .\ci\shares.ps1
 
+      - name: Share on another fixed disk
+        id: drives
+        if: always()
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:STF_EXE = (Resolve-Path 'dist\StF\StF.exe').Path
+          pwsh -File .\ci\drives.ps1
+
       - name: GUI start, tray close, and second start
         id: lifecycle
         if: always()
@@ -122,13 +131,14 @@ jobs:
         timeout-minutes: 2
         run: |
           $failed = @()
-          foreach ($id in @('password_probe','e2e','shares','lifecycle','health','shots')) {
+          foreach ($id in @('password_probe','e2e','shares','drives','lifecycle','health','shots')) {
             $outcome = '${{ steps.password_probe.outcome }}'
           }
           $pairs = @{
             password_probe = '${{ steps.password_probe.outcome }}'
             e2e = '${{ steps.e2e.outcome }}'
             shares = '${{ steps.shares.outcome }}'
+            drives = '${{ steps.drives.outcome }}'
             lifecycle = '${{ steps.lifecycle.outcome }}'
             health = '${{ steps.health.outcome }}'
             shots = '${{ steps.shots.outcome }}'

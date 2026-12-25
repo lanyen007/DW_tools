@@ -95,7 +95,7 @@ impl Default for AppConfig {
 /// First-use password. It is filled into the form only when no settings file exists.
 /// It is never written to the settings file in plain text.
 pub fn default_password() -> &'static str {
-    "scanner1234"
+    "stfscan"
 }
 
 impl AppConfig {

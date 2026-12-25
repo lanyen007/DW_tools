@@ -97,6 +97,7 @@ pub fn setup_share(folder: &Path, share: &str, user: &str, password: &str) -> Re
             )));
         }
 
+        check_share_folder(folder)?;
         std::fs::create_dir_all(folder)?;
         let mut state = previous.unwrap_or_default();
         state.folder = folder.to_string_lossy().into_owned();
@@ -415,7 +416,7 @@ fn account_error(status: u32, prefix: &str, user: &str, password: &str) -> StfEr
         if crate::credentials::password_contains_account(user, password) {
             "Windows 拒絕了這組密碼。密碼包含帳戶名稱或其中一段，不符合這台電腦的密碼原則。請換一組不含帳戶名稱的密碼。StF 不會更改電腦的密碼原則。"
         } else {
-            "這組密碼不符合這台電腦的 Windows 密碼原則。可能是長度不夠，或缺少大寫、小寫、數字、符號其中幾類。請換一組密碼。StF 不會更改電腦的密碼原則。"
+            "這台電腦的 Windows 密碼原則不接受這組密碼。可能是長度不夠，或缺少大寫、小寫、數字、符號其中幾類。請換一組密碼。StF 不會更改電腦的密碼原則，也不會自動改用別的密碼。"
         }
     } else if status == NERR_PasswordHistConflict {
         "這個密碼最近用過，Windows 不接受。請換一個密碼。"
@@ -427,6 +428,85 @@ fn account_error(status: u32, prefix: &str, user: &str, password: &str) -> StfEr
         "Windows 拒絕了這組帳戶設定。"
     };
     StfError::new(format!("{prefix}：{detail}（Windows 代碼 {status}）"))
+}
+
+pub fn check_share_folder(folder: &Path) -> Result<()> {
+    let text = folder.to_string_lossy();
+    if text.len() >= 2 && text.as_bytes()[1] == b':' {
+        let root = format!("{}\\", &text[..2]);
+        if !Path::new(&root).is_dir() {
+            return Err(StfError::new(format!("找不到磁碟 {}。請改選這台電腦上的固定磁碟。", &text[..2])));
+        }
+        let probe_dir = if folder.is_dir() {
+            folder.to_path_buf()
+        } else {
+            PathBuf::from(&root)
+        };
+        let probe = probe_dir.join(".stf-write-test");
+        if std::fs::write(&probe, b"x").is_err() {
+            return Err(StfError::new(format!(
+                "磁碟 {} 不能寫入，可能是唯讀或沒有權限。請改選其他磁碟。",
+                &text[..2]
+            )));
+        }
+        let _ = std::fs::remove_file(&probe);
+    }
+    if let Some(fs) = crate::drives::volume_file_system(folder) {
+        let upper = fs.to_ascii_uppercase();
+        if upper != "NTFS" {
+            return Err(StfError::new(format!(
+                "這個磁碟的格式是 {fs}，不是 NTFS。Windows 無法在這種磁碟上設定帳戶權限，所以不能當作掃描共用。請改選 NTFS 磁碟。"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Point an StF-created share at a new folder. On failure the old share stays usable.
+pub fn retarget_share(new_folder: &Path) -> Result<String> {
+    #[cfg(not(windows))]
+    {
+        let _ = new_folder;
+        return Err(StfError::new("SMB 共用只能在 Windows 上更新。"));
+    }
+    #[cfg(windows)]
+    {
+        if !is_admin() {
+            return Err(StfError::new("更新 SMB 共用需要系統管理員權限。"));
+        }
+        let Some(mut state) = load_state() else {
+            return Err(StfError::new("沒有由 StF 建立的共用可以更新。"));
+        };
+        if state.reused || !state.created_share {
+            return Err(StfError::new("這是電腦原有的共用。StF 不會搬動它，也不會改它的路徑。"));
+        }
+        check_share_folder(new_folder)?;
+        std::fs::create_dir_all(new_folder)?;
+        grant_folder(new_folder, &state.user)?;
+        let old_folder = state.folder.clone();
+        let share = state.share.clone();
+        let user = state.user.clone();
+        let _ = Command::new("net").args(["share", &share, "/delete", "/y"]).status();
+        if let Err(err) = create_share(new_folder, &share, &user, false) {
+            let _ = create_share(Path::new(&old_folder), &share, &user, false);
+            let _ = Command::new("icacls")
+                .args([new_folder.to_string_lossy().as_ref(), "/remove", &user])
+                .status();
+            return Err(StfError::new(format!(
+                "無法把共用改到新資料夾，已維持原本的共用。{}",
+                err.message
+            )));
+        }
+        if state.granted_acl {
+            let _ = Command::new("icacls")
+                .args([old_folder.as_str(), "/remove", &user])
+                .status();
+        }
+        state.folder = new_folder.to_string_lossy().into_owned();
+        state.granted_acl = true;
+        save_state(&state)?;
+        Ok(old_folder)
+    }
 }
 
 #[cfg(windows)]

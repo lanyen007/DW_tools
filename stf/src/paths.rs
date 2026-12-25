@@ -31,9 +31,11 @@ pub fn log_path() -> PathBuf {
 }
 
 pub fn default_scan_folder() -> PathBuf {
-    if PathBuf::from("D:\\").is_dir() {
-        PathBuf::from("D:\\Scans")
-    } else if let Ok(user) = std::env::var("USERPROFILE") {
+    let drives = crate::drives::list_drives();
+    if let Some(folder) = crate::drives::default_scans_folder(&drives, crate::drives::system_letter()) {
+        return PathBuf::from(folder);
+    }
+    if let Ok(user) = std::env::var("USERPROFILE") {
         PathBuf::from(user).join("Documents").join("Scans")
     } else {
         PathBuf::from("C:\\Scans")

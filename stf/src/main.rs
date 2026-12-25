@@ -97,6 +97,14 @@ fn main() {
         println!("SMB_ADOPT_OK");
         return;
     }
+    if args.iter().any(|a| a == "--elevated-smb-retarget" || a == "--smb-retarget") {
+        attach_console();
+        if let Err(e) = cli_smb_retarget() {
+            eprintln!("{}", e.message);
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--elevated-smb-undo" || a == "--smb-undo") {
         attach_console();
         if let Err(e) = smb::undo_share() {
@@ -215,6 +223,28 @@ fn cli_smb_setup() -> stf::Result<()> {
     cfg.smb_ready = true;
     cfg.remember_setup_address();
     cfg.save()?;
+    Ok(())
+}
+
+fn cli_smb_retarget() -> stf::Result<()> {
+    let mut cfg = AppConfig::load().unwrap_or_default();
+    let folder = if let Ok(folder) = env::var("STF_SCAN_FOLDER") {
+        PathBuf::from(folder)
+    } else {
+        let request = stf::paths::data_dir().join("retarget.txt");
+        let text = std::fs::read_to_string(&request).unwrap_or_default();
+        let _ = std::fs::remove_file(&request);
+        if text.trim().is_empty() {
+            cfg.scan_folder.clone()
+        } else {
+            PathBuf::from(text.trim())
+        }
+    };
+    let old = smb::retarget_share(&folder)?;
+    cfg.scan_folder = folder;
+    cfg.save()?;
+    println!("SMB_RETARGET_OK");
+    println!("OLD_FOLDER {old}");
     Ok(())
 }
 

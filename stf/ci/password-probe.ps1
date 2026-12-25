@@ -16,5 +16,5 @@ function Probe([string]$Label, [string]$User, [string]$Password) {
 Probe 'SHORT_UNRELATED' 'ProbeShort' 'BlueRiver#9'
 Probe 'LONG_UNRELATED' 'ProbeLong' 'BlueRiver#2026Long'
 Probe 'CONTAINS_ACCOUNT' 'Scan.Office' 'OfficeScan#2026Long'
-Probe 'DEFAULT_NAME' 'scanner' 'scanner1234'
+Probe 'DEFAULT_NAME' 'scanner' 'stfscan'
 Write-Host 'PASSWORD_PROBE_DONE'

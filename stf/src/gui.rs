@@ -82,6 +82,10 @@ pub struct StfApp {
     share_prompt: String,
     reuse_mode: bool,
     existing_account: bool,
+    drives: Vec<stf::drives::DriveInfo>,
+    drive_letter: char,
+    proposed_folder: Option<PathBuf>,
+    confirm_retarget: bool,
     fit_mode: FitMode,
     preview_zoom: f32,
     preview_edge: u32,
@@ -214,6 +218,14 @@ impl StfApp {
             share_prompt: String::new(),
             reuse_mode: false,
             existing_account: false,
+            drives: stf::drives::list_fixed_drives(),
+            drive_letter: stf::drives::default_letter(
+                &stf::drives::list_drives(),
+                stf::drives::system_letter(),
+            )
+            .unwrap_or('C'),
+            proposed_folder: None,
+            confirm_retarget: false,
             fit_mode: FitMode::Page,
             preview_zoom: 1.0,
             preview_edge: 1200,
@@ -576,9 +588,7 @@ impl StfApp {
             ui.label(self.cfg.scan_folder.display().to_string());
             if ui.button("選擇資料夾").clicked() {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                    self.cfg.scan_folder = dir;
-                    let _ = self.cfg.save();
-                    self.reload_scans();
+                    self.choose_folder(dir);
                 }
             }
             if ui.button("放入範例掃描").clicked() {
@@ -1125,6 +1135,7 @@ impl StfApp {
         ui.label("SMB 是主要方式，使用 Windows 內建檔案共用。建立或復原共用時才需要系統管理員權限。");
         ui.label("使用者名稱和密碼都可以自己輸入。也可以按「產生密碼」，再按「顯示密碼」核對剛才輸入的內容。");
         ui.label("第一次使用時，共用名稱預設 SCAN，帳戶預設 scanner，密碼已先填好。三種接收方式先用同一組，之後可以各自修改。也可以按「產生密碼」。");
+        ui.label("若這台電腦的 Windows 密碼原則不接受這組密碼，建立時會說明原因，請換一組。StF 不會更改密碼原則，也不會自動改用別的密碼。");
         ui.label("若 scanner 已經是這台電腦上的帳戶，StF 不會更改它的密碼。可以改名，或選擇使用這個帳戶並輸入原本的密碼。");
         ui.separator();
         if self.reuse_mode {
@@ -1154,6 +1165,7 @@ impl StfApp {
         }
         ui.separator();
         ui.label("SMB");
+        self.ui_drive_picker(ui);
         ui.horizontal(|ui| {
             ui.label("共用名稱");
             ui.text_edit_singleline(&mut self.cfg.smb_share);
@@ -1333,6 +1345,100 @@ impl StfApp {
         }
     }
 
+    fn choose_folder(&mut self, dir: PathBuf) {
+        if self.cfg.smb_ready {
+            self.proposed_folder = Some(dir);
+            self.confirm_retarget = true;
+            return;
+        }
+        self.cfg.scan_folder = dir;
+        let _ = self.cfg.save();
+        self.reload_scans();
+    }
+
+    fn ui_drive_picker(&mut self, ui: &mut egui::Ui) {
+        let reused = self.reuse_mode || stf::smb::load_state().map(|state| state.reused).unwrap_or(false);
+        ui.horizontal(|ui| {
+            ui.label("建立在哪個磁碟");
+            ui.add_enabled_ui(!reused, |ui| {
+                let current = self
+                    .drives
+                    .iter()
+                    .find(|drive| drive.letter == self.drive_letter)
+                    .map(|drive| drive.menu_label())
+                    .unwrap_or_else(|| "沒有可用的固定磁碟".into());
+                egui::ComboBox::from_id_salt("scan-drive")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for drive in self.drives.clone() {
+                            if ui
+                                .selectable_label(self.drive_letter == drive.letter, drive.menu_label())
+                                .clicked()
+                            {
+                                self.drive_letter = drive.letter;
+                                self.choose_folder(PathBuf::from(drive.scans_path()));
+                            }
+                        }
+                    });
+            });
+        });
+        let shown = self
+            .proposed_folder
+            .clone()
+            .unwrap_or_else(|| self.cfg.scan_folder.clone());
+        ui.label(format!("掃描資料夾：{}", shown.display()));
+        if ui.button("選擇資料夾").clicked() {
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                self.choose_folder(dir);
+            }
+        }
+        if reused {
+            ui.label("正在沿用電腦原有的共用，路徑以原共用為準。磁碟選單已停用，StF 不會搬動原共用。");
+        }
+        if self.confirm_retarget {
+            let next = shown.display().to_string();
+            ui.label(format!(
+                "共用目前仍指向舊資料夾。要改到 {next} 嗎？舊的掃描檔會留在原處，不會刪除或搬移。"
+            ));
+            if ui.button("確認更新共用").clicked() {
+                self.apply_retarget();
+            }
+            if ui.button("取消").clicked() {
+                self.proposed_folder = None;
+                self.confirm_retarget = false;
+            }
+        }
+    }
+
+    fn apply_retarget(&mut self) {
+        let Some(next) = self.proposed_folder.clone() else {
+            return;
+        };
+        if !smb::is_admin() {
+            let request = stf::paths::data_dir().join("retarget.txt");
+            let _ = std::fs::write(&request, next.to_string_lossy().as_bytes());
+            let args = vec!["--elevated-smb-retarget".into()];
+            match smb::request_elevation(&args) {
+                Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成共用更新。".into(),
+                Err(e) => self.hub.last_error = e.message,
+            }
+            return;
+        }
+        match smb::retarget_share(&next) {
+            Ok(old) => {
+                self.cfg.scan_folder = next;
+                let _ = self.cfg.save();
+                self.proposed_folder = None;
+                self.confirm_retarget = false;
+                self.reload_scans();
+                self.status = format!("共用已改到新資料夾。舊掃描檔仍在 {old}，沒有刪除或搬移。");
+                self.hub.last_error.clear();
+                self.hub.apply(&self.cfg);
+            }
+            Err(e) => self.hub.last_error = e.message,
+        }
+    }
+
     fn setup_smb(&mut self) {
         if stf::smb::user_exists(&self.cfg.smb_user)
             && !stf::smb::load_state()
@@ -1363,6 +1469,10 @@ impl StfApp {
             return;
         }
         if let Err(e) = self.cfg.set_smb_password(&self.smb_password_edit) {
+            self.hub.last_error = e.message;
+            return;
+        }
+        if let Err(e) = smb::check_share_folder(&self.cfg.scan_folder) {
             self.hub.last_error = e.message;
             return;
         }

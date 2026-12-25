@@ -25,9 +25,6 @@ pub fn validate_password(kind: AccountKind, password: &str) -> Result<()> {
     if password.is_empty() {
         return Err(StfError::new("請設定密碼，不可空白。"));
     }
-    if password.chars().count() < 8 {
-        return Err(StfError::new("密碼至少 8 個字元。"));
-    }
     if password.chars().any(|c| c.is_control()) {
         return Err(StfError::new("密碼不可包含看不見的控制字元。"));
     }
@@ -103,11 +100,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_bad_smb_names_and_short_passwords() {
+    fn rejects_bad_smb_names_and_blank_passwords() {
         assert!(validate_username(AccountKind::Smb, "bad:name").is_err());
         assert!(validate_username(AccountKind::Smb, "Guest").is_err());
         assert!(validate_username(AccountKind::Smb, "掃描帳號").is_ok());
-        assert!(validate_password(AccountKind::Smb, "short").is_err());
+        assert!(validate_password(AccountKind::Smb, "").is_err());
+        assert!(validate_password(AccountKind::Smb, "stfscan").is_ok());
+        assert!(validate_password(AccountKind::Sftp, "stfscan").is_ok());
+        assert!(validate_password(AccountKind::Ftp, "stfscan").is_ok());
         assert!(validate_password(AccountKind::Ftp, "LongEnough1").is_ok());
         assert!(validate_password(AccountKind::Smb, &"a".repeat(15)).is_ok());
     }

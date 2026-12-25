@@ -697,14 +697,16 @@ impl StfApp {
             ui.label("掃描檔");
         });
         let width = ui.available_width();
-        let show_date = width >= 220.0;
-        let show_size = width >= 250.0;
-        let show_folder = width >= 520.0;
         let date_w = 112.0;
         let size_w = 58.0;
         let folder_w = 72.0;
         let left_pad = 12.0;
         let gap = 8.0;
+        let min_name = 120.0;
+        let base = left_pad + gap + min_name;
+        let show_date = width >= base + date_w + gap;
+        let show_size = show_date && width >= base + date_w + gap + size_w;
+        let show_folder = show_size && width >= base + date_w + gap + size_w + folder_w + gap;
         let mut reserved = left_pad + gap;
         if show_date {
             reserved += date_w + gap;

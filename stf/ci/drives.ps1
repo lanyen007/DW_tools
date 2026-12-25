@@ -10,6 +10,20 @@ function Clear-DiskShare {
   & $exe --smb-undo | Out-Null
   cmd /c "net share StFDiskShare /delete /y" | Out-Null
   cmd /c "net user Scan.Disk /delete" | Out-Null
+  cmd /c "net share StFDiskOther /delete /y" | Out-Null
+  cmd /c "net user Scan.Other /delete" | Out-Null
+}
+
+function Account-Sid([string]$User) {
+  $acct = Get-LocalUser -Name $User -ErrorAction SilentlyContinue
+  if ($acct) { return [string]$acct.SID.Value }
+  return 'missing'
+}
+
+function Write-SmbState([string]$Label) {
+  Write-Host "SMB_STATE $Label"
+  Get-SmbSession -ErrorAction SilentlyContinue | Format-List SessionId, ClientComputerName, ClientUserName, NumOpens | Out-Host
+  Get-SmbConnection -ErrorAction SilentlyContinue | Format-List * | Out-Host
 }
 
 try {
@@ -54,6 +68,7 @@ if ($mounted) {
     $setup = & $exe --smb-setup | Out-String
     Write-Host $setup
     if ($setup -notlike '*SMB_SETUP_OK*') { throw "VHD share setup failed`n$setup" }
+    Write-Host "VHD_ACCOUNT_SID $(Account-Sid 'Scan.Disk')"
     $unc = '\\localhost\StFDiskShare'
     cmd /c "net use $unc /delete /y" | Out-Null
     cmd /c "net use $unc /user:Scan.Disk BlueRiver#9" | Out-Null
@@ -76,6 +91,8 @@ if ($mounted) {
     $undo = & $exe --smb-undo | Out-String
     if ($undo -notlike '*SMB_UNDO_OK*') { throw "undo failed`n$undo" }
     if (Get-SmbShare -Name 'StFDiskShare' -ErrorAction SilentlyContinue) { throw 'share remained after undo' }
+    Write-Host "VHD_ACCOUNT_SID_AFTER_UNDO $(Account-Sid 'Scan.Disk')"
+    Write-SmbState 'after-vhd-undo'
     Write-Host 'VHD_SHARE_OK'
   } catch {
     Clear-DiskShare
@@ -84,6 +101,7 @@ if ($mounted) {
 }
 
 # Separate from the VHD result: create on C and retarget to another folder on this runner.
+$script:SameAccountFailed = $false
 $cData = Join-Path $root 'c-data'
 $cFolder = 'C:\Scans'
 $cNext = 'C:\stf-ci-vhd\c-moved'
@@ -97,20 +115,23 @@ try {
   $setup = & $exe --smb-setup | Out-String
   Write-Host $setup
   if ($setup -notlike '*SMB_SETUP_OK*') { throw "C share setup failed`n$setup" }
+  Write-Host "C_ACCOUNT_SID $(Account-Sid 'Scan.Disk')"
   $unc = '\\localhost\StFDiskShare'
   cmd /c "net use $unc /delete /y" | Out-Null
   $mapped = cmd /c "net use $unc /user:Scan.Disk BlueRiver#9" | Out-String
   Write-Host $mapped
   if ($LASTEXITCODE -ne 0) { throw 'could not open the C share' }
+  Write-SmbState 'after-c-net-use'
   try {
     Set-Content -LiteralPath (Join-Path $unc 'from-c.txt') -Value 'ok' -Encoding ASCII
   } catch {
     Write-Host 'C_SHARE_ACL'
+    Write-Host "C_ACCOUNT_SID $(Account-Sid 'Scan.Disk')"
     icacls $cFolder | Out-Host
     Get-SmbShare -Name 'StFDiskShare' | Format-List Name, Path, FolderEnumerationMode | Out-Host
     Get-SmbShareAccess -Name 'StFDiskShare' | Out-Host
     Get-Item -LiteralPath $cFolder | Format-List FullName, Attributes | Out-Host
-    Get-SmbSession | Format-Table ClientComputerName, ClientUserName, NumOpens -AutoSize | Out-Host
+    Write-SmbState 'c-write-failed'
     Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -137,14 +158,18 @@ public class StFImpersonate {
       Write-Host 'C_LOCAL_LOGON_FAILED'
     }
     if ($token -ne [IntPtr]::Zero) { [void][StFImpersonate]::CloseHandle($token) }
-    $alt = '\\127.0.0.1\StFDiskShare\from-c.txt'
+    $uncIp = '\\127.0.0.1\StFDiskShare'
+    cmd /c "net use $uncIp /delete /y" | Out-Null
+    $mappedIp = cmd /c "net use $uncIp /user:Scan.Disk BlueRiver#9" | Out-String
+    Write-Host $mappedIp
+    if ($LASTEXITCODE -ne 0) { throw 'could not open the C share through 127.0.0.1 as Scan.Disk' }
     try {
-      [System.IO.File]::WriteAllText($alt, 'ok')
+      [System.IO.File]::WriteAllText((Join-Path $uncIp 'from-c.txt'), 'ok')
       Write-Host 'C_SHARE_WRITE_VIA_IPV4'
     } catch {
       Write-Host "C_SHARE_IPV4_FAILED $($_.Exception.Message)"
-      throw
     }
+    throw
   }
   if (-not (Test-Path -LiteralPath (Join-Path $cFolder 'from-c.txt'))) { throw 'could not write through the C share' }
   cmd /c "net use $unc /delete /y" | Out-Null
@@ -162,6 +187,41 @@ public class StFImpersonate {
   $undo = & $exe --smb-undo | Out-String
   if ($undo -notlike '*SMB_UNDO_OK*') { throw "C undo failed`n$undo" }
   Write-Host 'C_RETARGET_OK'
+} catch {
+  Write-Host "C_SAME_ACCOUNT_FAILED $($_.Exception.Message)"
+  $script:SameAccountFailed = $true
+} finally {
+  cmd /c "net use \\localhost\StFDiskShare /delete /y" | Out-Null
+  cmd /c "net use \\127.0.0.1\StFDiskShare /delete /y" | Out-Null
+  & $exe --smb-undo | Out-Null
+}
+
+# Same C: drive, different account and share name, so a leftover session for Scan.Disk cannot explain a failure here.
+$otherData = Join-Path $root 'c-other-data'
+$otherFolder = 'C:\stf-ci-c-other\Scans'
+New-Item -ItemType Directory -Path $otherData, $otherFolder -Force | Out-Null
+$env:STF_DATA_DIR = $otherData
+$env:STF_SCAN_FOLDER = $otherFolder
+$env:STF_SMB_SHARE = 'StFDiskOther'
+$env:STF_SMB_USER = 'Scan.Other'
+$env:STF_SMB_PASSWORD = 'BlueRiver#9'
+try {
+  $setup = & $exe --smb-setup | Out-String
+  Write-Host $setup
+  if ($setup -notlike '*SMB_SETUP_OK*') { throw "other-account C share setup failed`n$setup" }
+  Write-Host "C_OTHER_ACCOUNT_SID $(Account-Sid 'Scan.Other')"
+  $uncOther = '\\localhost\StFDiskOther'
+  cmd /c "net use $uncOther /delete /y" | Out-Null
+  $mappedOther = cmd /c "net use $uncOther /user:Scan.Other BlueRiver#9" | Out-String
+  Write-Host $mappedOther
+  if ($LASTEXITCODE -ne 0) { throw 'could not open the other-account C share' }
+  Write-SmbState 'after-other-net-use'
+  Set-Content -LiteralPath (Join-Path $uncOther 'from-other.txt') -Value 'ok' -Encoding ASCII
+  if (-not (Test-Path -LiteralPath (Join-Path $otherFolder 'from-other.txt'))) { throw 'other account could not write through the C share' }
+  cmd /c "net use $uncOther /delete /y" | Out-Null
+  $undoOther = & $exe --smb-undo | Out-String
+  if ($undoOther -notlike '*SMB_UNDO_OK*') { throw "other-account undo failed`n$undoOther" }
+  Write-Host 'C_OTHER_ACCOUNT_OK'
 } finally {
   Clear-DiskShare
   if ($mounted) {
@@ -171,4 +231,5 @@ public class StFImpersonate {
   }
 }
 
+if ($script:SameAccountFailed) { throw 'C share with the reused account name failed' }
 if (-not $mounted) { Write-Host 'DRIVES_DONE_WITHOUT_VHD' } else { Write-Host 'DRIVES_OK' }

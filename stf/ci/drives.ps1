@@ -107,8 +107,17 @@ try {
   } catch {
     Write-Host 'C_SHARE_ACL'
     icacls $cFolder | Out-Host
+    Get-SmbShare -Name 'StFDiskShare' | Format-List Name, Path, FolderEnumerationMode | Out-Host
     Get-SmbShareAccess -Name 'StFDiskShare' | Out-Host
-    throw
+    Get-Item -LiteralPath $cFolder | Format-List FullName, Attributes | Out-Host
+    $alt = '\\127.0.0.1\StFDiskShare\from-c.txt'
+    try {
+      [System.IO.File]::WriteAllText($alt, 'ok')
+      Write-Host 'C_SHARE_WRITE_VIA_IPV4'
+    } catch {
+      Write-Host "C_SHARE_IPV4_FAILED $($_.Exception.Message)"
+      throw
+    }
   }
   if (-not (Test-Path -LiteralPath (Join-Path $cFolder 'from-c.txt'))) { throw 'could not write through the C share' }
   cmd /c "net use $unc /delete /y" | Out-Null

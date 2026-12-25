@@ -29,7 +29,10 @@ function Remove-TestShare([string]$Name) {
 }
 
 function Set-CiPasswordComplexity([int]$Value) {
-  $inf = Join-Path $root 'complexity.inf'
+  # secedit splits unquoted paths, and the runner temp path contains spaces.
+  $policyDir = 'C:\stf-ci-policy'
+  New-Item -ItemType Directory -Path $policyDir -Force | Out-Null
+  $inf = Join-Path $policyDir 'complexity.inf'
   $text = @"
 [Unicode]
 Unicode=yes
@@ -41,9 +44,9 @@ MinimumPasswordLength = 0
 PasswordComplexity = $Value
 "@
   Set-Content -LiteralPath $inf -Value $text -Encoding Unicode
-  $db = Join-Path $root 'stf-policy.sdb'
-  $log = Join-Path $root 'secedit.log'
-  $proc = Start-Process -FilePath 'secedit.exe' -ArgumentList @('/configure', '/db', $db, '/cfg', $inf, '/areas', 'SECURITYPOLICY', '/log', $log) -Wait -PassThru -NoNewWindow
+  $db = Join-Path $policyDir 'stf-policy.sdb'
+  $log = Join-Path $policyDir 'secedit.log'
+  $proc = Start-Process -FilePath 'secedit.exe' -ArgumentList @('/configure', '/db', $db, '/cfg', $inf, '/overwrite', '/areas', 'SECURITYPOLICY', '/log', $log, '/quiet') -Wait -PassThru -NoNewWindow
   Write-Host "SECEDIT_EXIT $($proc.ExitCode) value=$Value"
   if ($proc.ExitCode -ne 0) {
     if (Test-Path -LiteralPath $log) {

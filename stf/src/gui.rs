@@ -13,6 +13,7 @@ use stf::watch::ArrivalTracker;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -42,7 +43,7 @@ enum FitMode {
 
 pub struct StfApp {
     cfg: AppConfig,
-    hub: ServiceHub,
+    hub: Arc<Mutex<ServiceHub>>,
     page: Page,
     scans: Vec<ScanEntry>,
     selected: Option<usize>,
@@ -134,6 +135,8 @@ impl StfApp {
         let fill_ftp = fresh && cfg.ftp_password_blob.is_empty();
         let mut hub = ServiceHub::default();
         hub.apply(&cfg);
+        let hub = Arc::new(Mutex::new(hub));
+        start_hidden_workers(hub.clone());
         let _ = UI_CTX.set(cc.egui_ctx.clone());
         let tray = if std::env::var("STF_CI_SCREENSHOTS").is_ok() || std::env::var("STF_SHOT_HOLD").is_ok() {
             None
@@ -568,17 +571,18 @@ impl eframe::App for StfApp {
 
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                let hub = self.hub.lock().unwrap_or_else(|e| e.into_inner());
                 ui.label(format!(
                     "SMB：{}　SFTP：{}　FTP：{}",
-                    if self.hub.smb_running() { "執行中" } else { "未啟動" },
-                    if self.hub.sftp_running { "執行中" } else { "未啟動" },
-                    if self.hub.ftp_running { "執行中" } else { "未啟動" }
+                    if hub.smb_running() { "執行中" } else { "未啟動" },
+                    if hub.sftp_running { "執行中" } else { "未啟動" },
+                    if hub.ftp_running { "執行中" } else { "未啟動" }
                 ));
                 ui.separator();
-                if self.hub.last_error.is_empty() {
+                if hub.last_error.is_empty() {
                     ui.label(&self.status);
                 } else {
-                    ui.colored_label(Color32::from_rgb(160, 40, 40), &self.hub.last_error);
+                    ui.colored_label(Color32::from_rgb(160, 40, 40), &hub.last_error);
                 }
             });
         });
@@ -1402,10 +1406,10 @@ impl StfApp {
                 self.cfg.remember_setup_address();
                 let _ = self.cfg.save();
                 self.status = "已沿用電腦原有的共用。".into();
-                self.hub.last_error.clear();
+                self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error.clear();
                 self.reuse_mode = true;
             }
-            Err(e) => self.hub.last_error = e.message,
+            Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
         }
     }
 
@@ -1484,7 +1488,7 @@ impl StfApp {
             let args = vec!["--elevated-smb-retarget".into()];
             match smb::request_elevation(&args) {
                 Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成共用更新。".into(),
-                Err(e) => self.hub.last_error = e.message,
+                Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
             }
             return;
         }
@@ -1496,10 +1500,10 @@ impl StfApp {
                 self.confirm_retarget = false;
                 self.reload_scans();
                 self.status = format!("共用已改到新資料夾。舊掃描檔仍在 {old}，沒有刪除或搬移。");
-                self.hub.last_error.clear();
-                self.hub.apply(&self.cfg);
+                self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error.clear();
+                self.hub.lock().unwrap_or_else(|e| e.into_inner()).apply(&self.cfg);
             }
-            Err(e) => self.hub.last_error = e.message,
+            Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
         }
     }
 
@@ -1512,7 +1516,7 @@ impl StfApp {
                 .unwrap_or(false)
         {
             self.existing_account = true;
-            self.hub.last_error = format!(
+            self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = format!(
                 "「{}」已經是這台電腦上的帳戶。StF 不會更改既有帳戶的密碼。請改名，或按「使用這個帳戶並輸入原密碼」。",
                 self.cfg.smb_user
             );
@@ -1522,22 +1526,22 @@ impl StfApp {
             stf::credentials::AccountKind::Smb,
             &self.cfg.smb_user,
         ) {
-            self.hub.last_error = e.message;
+            self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message;
             return;
         }
         if let Err(e) = stf::credentials::validate_password(
             stf::credentials::AccountKind::Smb,
             &self.smb_password_edit,
         ) {
-            self.hub.last_error = e.message;
+            self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message;
             return;
         }
         if let Err(e) = self.cfg.set_smb_password(&self.smb_password_edit) {
-            self.hub.last_error = e.message;
+            self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message;
             return;
         }
         if let Err(e) = smb::check_share_folder(&self.cfg.scan_folder) {
-            self.hub.last_error = e.message;
+            self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message;
             return;
         }
         let _ = self.cfg.save();
@@ -1545,7 +1549,7 @@ impl StfApp {
             let args = vec!["--elevated-smb-setup".into()];
             match smb::request_elevation(&args) {
                 Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成 SMB 設定。".into(),
-                Err(e) => self.hub.last_error = e.message,
+                Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
             }
             return;
         }
@@ -1560,9 +1564,9 @@ impl StfApp {
                 self.cfg.remember_setup_address();
                 let _ = self.cfg.save();
                 self.status = "SMB 共用已建立。".into();
-                self.hub.last_error.clear();
+                self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error.clear();
             }
-            Err(e) => self.hub.last_error = e.message,
+            Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
         }
     }
 
@@ -1571,7 +1575,7 @@ impl StfApp {
             let args = vec!["--elevated-smb-undo".into()];
             match smb::request_elevation(&args) {
                 Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成復原。".into(),
-                Err(e) => self.hub.last_error = e.message,
+                Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
             }
             return;
         }
@@ -1581,7 +1585,7 @@ impl StfApp {
                 let _ = self.cfg.save();
                 self.status = "已復原 StF 建立的 SMB 共用、帳戶與防火牆規則。".into();
             }
-            Err(e) => self.hub.last_error = e.message,
+            Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
         }
     }
 
@@ -1591,7 +1595,7 @@ impl StfApp {
                 stf::credentials::AccountKind::Sftp,
                 &self.cfg.sftp_user,
             ) {
-                self.hub.last_error = e.message;
+                self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message;
                 return;
             }
         }
@@ -1600,7 +1604,7 @@ impl StfApp {
                 stf::credentials::AccountKind::Ftp,
                 &self.cfg.ftp_user,
             ) {
-                self.hub.last_error = e.message;
+                self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message;
                 return;
             }
         }
@@ -1609,7 +1613,7 @@ impl StfApp {
                 stf::credentials::AccountKind::Sftp,
                 &self.sftp_password_edit,
             ) {
-                self.hub.last_error = e.message;
+                self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message;
                 return;
             }
             let _ = self.cfg.set_sftp_password(&self.sftp_password_edit);
@@ -1619,17 +1623,17 @@ impl StfApp {
                 stf::credentials::AccountKind::Ftp,
                 &self.ftp_password_edit,
             ) {
-                self.hub.last_error = e.message;
+                self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message;
                 return;
             }
             let _ = self.cfg.set_ftp_password(&self.ftp_password_edit);
         }
         if self.cfg.sftp_enabled && self.cfg.sftp_password().unwrap_or_default().is_empty() {
-            self.hub.last_error = "啟用 SFTP 前請先設定密碼。".into();
+            self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = "啟用 SFTP 前請先設定密碼。".into();
             return;
         }
         if self.cfg.ftp_enabled && self.cfg.ftp_password().unwrap_or_default().is_empty() {
-            self.hub.last_error = "啟用 FTP 前請先設定密碼。".into();
+            self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = "啟用 FTP 前請先設定密碼。".into();
             return;
         }
         let _ = stf::autostart::sync_with_setting(self.cfg.start_with_windows);
@@ -1637,8 +1641,8 @@ impl StfApp {
             self.cfg.remember_setup_address();
         }
         let _ = self.cfg.save();
-        self.hub.apply(&self.cfg);
-        if self.hub.last_error.is_empty() {
+        self.hub.lock().unwrap_or_else(|e| e.into_inner()).apply(&self.cfg);
+        if self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error.is_empty() {
             self.status = "設定已套用。".into();
         }
     }
@@ -1741,7 +1745,7 @@ impl StfApp {
 
     fn poll_health(&mut self, ctx: &egui::Context) {
         if self.last_watch.elapsed() >= Duration::from_secs(2) {
-            self.hub.watch_servers(&self.cfg);
+            self.hub.lock().unwrap_or_else(|e| e.into_inner()).watch_servers(&self.cfg);
             self.last_watch = Instant::now();
         }
         if let Some(rx) = &self.health_rx {
@@ -1786,8 +1790,10 @@ impl StfApp {
         let (tx, rx) = mpsc::channel();
         self.health_rx = Some(rx);
         // The check itself runs here only to read current service flags, then the slow probes run off the UI thread.
-        let sftp_running = self.hub.sftp_running;
-        let ftp_running = self.hub.ftp_running;
+        let (sftp_running, ftp_running) = {
+            let hub = self.hub.lock().unwrap_or_else(|e| e.into_inner());
+            (hub.sftp_running, hub.ftp_running)
+        };
         std::thread::spawn(move || {
             if wait_for_network {
                 health::wait_for_network(health::startup_wait());
@@ -1903,7 +1909,7 @@ impl StfApp {
                 let ip = self.copier_ip.trim().to_string();
                 let name = self.copier_name.trim().to_string();
                 if name.is_empty() || ip.parse::<std::net::Ipv4Addr>().is_err() {
-                    self.hub.last_error = "請輸入影印機名稱與正確的 IP。".into();
+                    self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = "請輸入影印機名稱與正確的 IP。".into();
                 } else {
                     self.cfg.copiers.push(CopierEntry {
                         id: health::new_copier_id(),
@@ -2138,6 +2144,97 @@ fn install_tray_handlers() {
             _ => {}
         }
     }));
+}
+
+fn scan_folder_for_watch() -> PathBuf {
+    if let Ok(folder) = std::env::var("STF_SCAN_FOLDER") {
+        return PathBuf::from(folder);
+    }
+    AppConfig::load()
+        .map(|cfg| PathBuf::from(cfg.scan_folder))
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn start_hidden_workers(hub: Arc<Mutex<ServiceHub>>) {
+    std::thread::spawn(|| {
+        let mut tracker = ArrivalTracker::default();
+        loop {
+            if QUITTING.load(Ordering::SeqCst) {
+                break;
+            }
+            let folder = scan_folder_for_watch();
+            let ready = tracker.poll_ready(&folder);
+            if !ready.is_empty() {
+                if let Ok(dir) = std::env::var("STF_DATA_DIR") {
+                    let _ = std::fs::write(
+                        PathBuf::from(dir).join("hidden-arrival.txt"),
+                        ready.len().to_string(),
+                    );
+                }
+                if let Some(ctx) = UI_CTX.get() {
+                    ctx.request_repaint();
+                }
+            }
+            std::thread::sleep(Duration::from_millis(700));
+        }
+    });
+    let watch_hub = hub.clone();
+    std::thread::spawn(move || loop {
+        if QUITTING.load(Ordering::SeqCst) {
+            break;
+        }
+        let mut cfg = AppConfig::load().unwrap_or_default();
+        if let Ok(folder) = std::env::var("STF_SCAN_FOLDER") {
+            cfg.scan_folder = folder.into();
+        }
+        if let Ok(mut guard) = watch_hub.lock() {
+            guard.watch_servers(&cfg);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    });
+    let health_hub = hub;
+    std::thread::spawn(move || {
+        health::wait_for_network(health::startup_wait());
+        run_hidden_check("startup", &health_hub);
+        loop {
+            if QUITTING.load(Ordering::SeqCst) {
+                break;
+            }
+            if health::take_coalesced_change(Duration::from_secs(2)) {
+                run_hidden_check("network", &health_hub);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
+}
+
+fn run_hidden_check(reason: &str, hub: &Arc<Mutex<ServiceHub>>) {
+    let cfg = AppConfig::load().unwrap_or_default();
+    let mut hub_view = ServiceHub::default();
+    if let Ok(guard) = hub.lock() {
+        hub_view.sftp_running = guard.sftp_running;
+        hub_view.ftp_running = guard.ftp_running;
+    }
+    let hub = hub_view;
+    let mut memory = HealthMemory::default();
+    if let Some(prev) = health::load_status() {
+        memory.primed = true;
+        if !prev.local_network {
+            memory.offline.insert("pc-network".into());
+        }
+        for copier in prev.copiers {
+            if !copier.online {
+                memory.offline.insert(format!("copier:{}", copier.id));
+            }
+            if !copier.last_seen.is_empty() {
+                memory.last_seen.push((copier.id, copier.last_seen));
+            }
+        }
+    }
+    let _ = health::run_check(&cfg, &hub, reason, &mut memory);
+    if let Some(ctx) = UI_CTX.get() {
+        ctx.request_repaint();
+    }
 }
 
 pub fn start_background_wake(instance: &InstanceGuard, ctx_ready: bool) {

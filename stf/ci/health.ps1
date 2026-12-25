@@ -92,16 +92,25 @@ try {
 
   # A burst of address changes must become exactly one check.
   # Do not add addresses to the runner's primary adapter. A static address there can drop DHCP and disconnect the job.
-  $adapter = Get-NetAdapter | Where-Object { $_.InterfaceDescription -like '*KM-TEST*' } | Select-Object -First 1
+  $defaultIndex = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1).InterfaceIndex
+  Write-Host "DEFAULT_ROUTE_IF $defaultIndex"
+  Get-NetAdapter | ForEach-Object { Write-Host "ADAPTER $($_.ifIndex) $($_.Status) $($_.InterfaceDescription)" }
+  $adapter = Get-NetAdapter | Where-Object {
+    $_.InterfaceDescription -like '*KM-TEST*' -and $_.ifIndex -ne $defaultIndex
+  } | Select-Object -First 1
   if (-not $adapter) {
     pnputil /add-driver "$env:windir\inf\netloop.inf" /install | Out-Host
-    $deadlineAdapter = (Get-Date).AddSeconds(20)
+    netcfg -l "$env:windir\inf\netloop.inf" -c p -i MS_NdisLoopback | Out-Host
+    $deadlineAdapter = (Get-Date).AddSeconds(30)
     while (-not $adapter -and (Get-Date) -lt $deadlineAdapter) {
       Start-Sleep -Milliseconds 500
-      $adapter = Get-NetAdapter | Where-Object { $_.InterfaceDescription -like '*KM-TEST*' } | Select-Object -First 1
+      $adapter = Get-NetAdapter | Where-Object {
+        $_.InterfaceDescription -like '*KM-TEST*' -and $_.ifIndex -ne $defaultIndex
+      } | Select-Object -First 1
     }
   }
   if (-not $adapter) { throw 'could not create a test-only network adapter' }
+  if ($adapter.ifIndex -eq $defaultIndex) { throw 'refusing to change the runner primary adapter' }
   if ($adapter.Status -ne 'Up') { Enable-NetAdapter -Name $adapter.Name -Confirm:$false }
   Write-Host "TEST_ADAPTER $($adapter.Name)"
   $before = (Check-Lines).Count

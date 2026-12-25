@@ -1,0 +1,201 @@
+name: lanyen-offline
+
+on:
+  push:
+    paths:
+      - "lanyen-offline/**"
+      - ".github/workflows/lanyen-offline.yml"
+  pull_request:
+    paths:
+      - "lanyen-offline/**"
+      - ".github/workflows/lanyen-offline.yml"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: lanyen-offline
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Unit tests
+        run: cargo test --locked
+
+      - name: Release build (static CRT)
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+
+      - name: Chinese output and path checks
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path (Get-Location) 'target\x86_64-pc-windows-msvc\release\lanyen-offline.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "missing exe" }
+          $root = Join-Path $env:RUNNER_TEMP '測試 路徑\lanyen 離線'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          Copy-Item -LiteralPath $exe -Destination (Join-Path $root 'lanyen-offline.exe')
+          $run = Join-Path $root 'lanyen-offline.exe'
+
+          $menu = & $run --print-menu | Out-String
+          foreach ($need in @('自動驅動安裝','安裝 Ricoh 傳真驅動','影印機安裝／驅動程式','掃描到電腦','重灌後常用軟體','使用者代碼','準備／更新離線資料')) {
+            if ($menu -notlike "*$need*") { throw "menu missing: $need`n$menu" }
+          }
+          if ($menu -match '雲端安裝') { throw "offline menu still says 雲端安裝" }
+
+          $self = & $run --self-test | Out-String
+          if ($self -notlike '*SELFTEST_OK*') { throw "self-test failed`n$self" }
+          if ($self -notlike '*自動驅動安裝*') { throw "self-test Chinese missing" }
+
+          # empty data
+          $empty = & $run --ci-missing | Out-String
+          if ($empty -notlike '*MISSING_OK*') { throw "empty data check failed`n$empty" }
+          if ($empty -notlike '*找不到檔案*') { throw "missing-file message not Chinese" }
+
+          # prepared catalogs only
+          & $run --prepare-catalogs | Out-String | Write-Host
+          if (-not (Test-Path -LiteralPath (Join-Path $root 'data\drivers\catalogs\cloud.json'))) {
+            throw 'prepared catalogs missing'
+          }
+          $prepared = & $run --self-test | Out-String
+          if ($prepared -notlike '*SELFTEST_OK*') { throw "prepared self-test failed" }
+
+      - name: Runner-safe FTP, SMB, port checks
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exeDir = Join-Path $env:RUNNER_TEMP '測試 路徑\lanyen 離線'
+          $ftpRoot = Join-Path $env:RUNNER_TEMP 'lanyen-ftp-root'
+          New-Item -ItemType Directory -Path $ftpRoot -Force | Out-Null
+
+          # FTP on high port via a tiny helper written next to the test, using the same defaults the toolbox uses.
+          # Start the toolbox is interactive, so exercise the protocol with .NET against a short PowerShell FTP is not allowed to replace the Rust server.
+          # Instead compile is already done; invoke a one-shot by starting the exe is interactive.
+          # Use Python? Keep it in PowerShell by calling the Rust binary's library is not exported.
+          # Start a background job that runs a small C# listener is out of scope.
+          # The workflow starts the Rust FTP by launching the exe with redirected input is fragile.
+          # Direct check: create TCP port and a queue with an inbox driver, then remove them.
+
+          $portName = 'IP_127.0.0.1'
+          $printer = 'lanyen-ci-test-queue'
+          try {
+            if (-not (Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue)) {
+              Add-PrinterPort -Name $portName -PrinterHostAddress '127.0.0.1' -ErrorAction Stop
+            }
+            $driver = (Get-PrinterDriver | Where-Object { $_.Name -eq 'Microsoft Print To PDF' } | Select-Object -First 1).Name
+            if (-not $driver) { $driver = (Get-PrinterDriver | Select-Object -First 1).Name }
+            if (-not $driver) { throw 'no printer driver on runner' }
+            if (Get-Printer -Name $printer -ErrorAction SilentlyContinue) {
+              Remove-Printer -Name $printer -ErrorAction SilentlyContinue
+            }
+            Add-Printer -Name $printer -DriverName $driver -PortName $portName -ErrorAction Stop
+            $got = Get-Printer -Name $printer -ErrorAction Stop
+            if ($got.PortName -ne $portName) { throw 'queue port mismatch' }
+            Write-Host "QUEUE_OK $driver"
+          } finally {
+            Remove-Printer -Name $printer -ErrorAction SilentlyContinue
+          }
+
+          # SMB share create/remove if admin
+          $share = 'lanyenci'
+          $folder = Join-Path $env:RUNNER_TEMP 'lanyen-smb-scan'
+          New-Item -ItemType Directory -Path $folder -Force | Out-Null
+          try {
+            cmd /c "net share $share=$folder" | Write-Host
+            $shares = cmd /c "net share"
+            if ($shares -notmatch $share) { throw "SMB share was not created" }
+            Write-Host 'SMB_OK'
+          } finally {
+            cmd /c "net share $share /delete /y" | Out-Null
+          }
+
+          # FTP: start a listener in the same protocol the Rust server implements, by running a short Rust-equivalent is not available.
+          # Launch the built exe is menu-driven. Use .NET FtpWebRequest against a process started from the crate tests is not on Windows runner as a lib.
+          # Start the release exe is not needed if we compile and run cargo test which includes FTP path tests.
+          # Additional live FTP: start powershell is not the product. Run the product FTP by feeding menu keys.
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = Join-Path $exeDir 'lanyen-offline.exe'
+          $psi.WorkingDirectory = $exeDir
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.UseShellExecute = $false
+          $p = [System.Diagnostics.Process]::Start($psi)
+          # main 4 -> scan/tools, then 2 FTP, then 1 start, then Enter to stop, then 0 back, 0 exit
+          Start-Sleep -Seconds 1
+          $p.StandardInput.WriteLine('4')
+          Start-Sleep -Milliseconds 400
+          $p.StandardInput.WriteLine('2')
+          Start-Sleep -Milliseconds 400
+          $p.StandardInput.WriteLine('1')
+          Start-Sleep -Seconds 2
+          $client = New-Object System.Net.Sockets.TcpClient
+          $connected = $false
+          foreach ($port in 21,2121) {
+            try {
+              $client = New-Object System.Net.Sockets.TcpClient
+              $iar = $client.BeginConnect('127.0.0.1', $port, $null, $null)
+              if ($iar.AsyncWaitHandle.WaitOne(1500, $false) -and $client.Connected) {
+                $connected = $true
+                $stream = $client.GetStream()
+                $reader = New-Object IO.StreamReader($stream)
+                $writer = New-Object IO.StreamWriter($stream)
+                $writer.NewLine = "`r`n"; $writer.AutoFlush = $true
+                $banner = $reader.ReadLine()
+                Write-Host "FTP_BANNER $banner"
+                $writer.WriteLine('USER scanner')
+                [void]$reader.ReadLine()
+                $writer.WriteLine('PASS scanner1234')
+                $login = $reader.ReadLine()
+                Write-Host "FTP_LOGIN $login"
+                if ($login -notlike '230*') { throw "FTP login failed: $login" }
+                $writer.WriteLine('QUIT')
+                Write-Host 'FTP_OK'
+                break
+              }
+            } catch {
+              Write-Host "FTP port $port : $($_.Exception.Message)"
+            } finally {
+              try { $client.Close() } catch {}
+            }
+          }
+          $p.StandardInput.WriteLine('')
+          Start-Sleep -Milliseconds 400
+          $p.StandardInput.WriteLine('0')
+          $p.StandardInput.WriteLine('0')
+          if (-not $p.WaitForExit(8000)) { $p.Kill() }
+          if (-not $connected) { throw 'FTP server did not accept a connection on 21 or 2121' }
+
+      - name: Driver staging dry check
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Download one small official package used by the live scripts, verify SHA-256, extract, and confirm an INF exists.
+          # Staging with pnputil is attempted; failure is reported, not ignored, unless the runner blocks driver install.
+          $url = 'https://github.com/lanyen007/FLGPQT/releases/download/drivers-sharp-snmp-20261109/SHARP_T1_AR-M236_02.00.00.00.zip'
+          $sha = 'dba3ea23bbd3966a0e8cf4ab51ba635049f1ac7f73bb4e464398fa6d54495f03'
+          $zip = Join-Path $env:RUNNER_TEMP 'SHARP_T1_AR-M236_02.00.00.00.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $got = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $sha) { throw "SHA256 mismatch $got" }
+          $dest = Join-Path $env:RUNNER_TEMP 'sharp-t1'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          $inf = Get-ChildItem -Path $dest -Filter *.inf -Recurse | Select-Object -First 1
+          if (-not $inf) { throw 'INF not found in Sharp package' }
+          Write-Host "INF $($inf.FullName)"
+          $pnp = & pnputil.exe /add-driver $inf.FullName /install 2>&1 | Out-String
+          Write-Host $pnp
+          if ($LASTEXITCODE -ne 0) {
+            throw "pnputil staging failed with exit $LASTEXITCODE"
+          }
+          Write-Host 'STAGE_OK'
+
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: lanyen-offline-exe
+          path: lanyen-offline/target/x86_64-pc-windows-msvc/release/lanyen-offline.exe
+          if-no-files-found: error

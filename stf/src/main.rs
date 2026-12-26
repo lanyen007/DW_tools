@@ -12,12 +12,15 @@ use std::thread;
 use std::time::Duration;
 
 fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(dir) = arg_value(&args, "--data-dir") {
+        env::set_var("STF_DATA_DIR", dir);
+    }
     std::panic::set_hook(Box::new(|info| {
         let dir = stf::paths::data_dir();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("crash.log"), format!("{info}"));
     }));
-    let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help") {
         attach_console();
         println!("StF 掃描到資料夾");
@@ -40,11 +43,22 @@ fn main() {
     }
     if args.iter().any(|a| a == "--elevated-smb-setup" || a == "--smb-setup") {
         attach_console();
-        if let Err(e) = cli_smb_setup() {
-            eprintln!("{}", e.message);
-            std::process::exit(1);
+        let elevated = args.iter().any(|a| a == "--elevated-smb-setup");
+        match cli_smb_setup() {
+            Ok(()) => {
+                if elevated {
+                    finish_elevated("--elevated-smb-setup", Ok("SMB 共用已建立。".into()));
+                }
+                println!("SMB_SETUP_OK");
+            }
+            Err(e) => {
+                if elevated {
+                    finish_elevated("--elevated-smb-setup", Err(e));
+                }
+                eprintln!("{}", e.message);
+                std::process::exit(1);
+            }
         }
-        println!("SMB_SETUP_OK");
         return;
     }
     if args.iter().any(|a| a == "--probe-password") {
@@ -99,9 +113,20 @@ fn main() {
     }
     if args.iter().any(|a| a == "--elevated-smb-retarget" || a == "--smb-retarget") {
         attach_console();
-        if let Err(e) = cli_smb_retarget() {
-            eprintln!("{}", e.message);
-            std::process::exit(1);
+        let elevated = args.iter().any(|a| a == "--elevated-smb-retarget");
+        match cli_smb_retarget() {
+            Ok(message) => {
+                if elevated {
+                    finish_elevated("--elevated-smb-retarget", Ok(message));
+                }
+            }
+            Err(e) => {
+                if elevated {
+                    finish_elevated("--elevated-smb-retarget", Err(e));
+                }
+                eprintln!("{}", e.message);
+                std::process::exit(1);
+            }
         }
         return;
     }
@@ -138,51 +163,58 @@ fn main() {
     if args.iter().any(|a| a == "--elevated-smb1-on" || a == "--elevated-smb1-off") {
         attach_console();
         let enable = args.iter().any(|a| a == "--elevated-smb1-on");
+        let action = if enable {
+            "--elevated-smb1-on"
+        } else {
+            "--elevated-smb1-off"
+        };
         match stf::smb1::set_enabled(enable) {
-            Ok(state) => println!("SMB1_STATE {}", state.label()),
-            Err(e) => {
-                eprintln!("{}", e.message);
-                std::process::exit(1);
+            Ok(state) => {
+                let message = format!(
+                    "SMB1 設定已送出。目前狀態：{}。通常需要重新開機後才會生效。",
+                    state.label()
+                );
+                finish_elevated(action, Ok(message));
             }
+            Err(e) => finish_elevated(action, Err(e)),
         }
-        return;
     }
     if args.iter().any(|a| a == "--elevated-net-apply") {
         attach_console();
         let path = stf::paths::data_dir().join("net-apply.json");
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let _ = std::fs::remove_file(&path);
-        match serde_json::from_str::<stf::netcfg::StaticRequest>(&text)
+        let outcome = serde_json::from_str::<stf::netcfg::StaticRequest>(&text)
             .map_err(|_| stf::StfError::new("固定 IP 的確認資料不完整。"))
-            .and_then(|req| stf::netcfg::apply_static(&req, true))
-        {
-            Ok(message) => println!("{message}"),
-            Err(e) => {
-                eprintln!("{}", e.message);
-                std::process::exit(1);
-            }
-        }
-        return;
+            .and_then(|req| stf::netcfg::apply_static(&req, true));
+        finish_elevated("--elevated-net-apply", outcome);
     }
     if args.iter().any(|a| a == "--elevated-net-restore") {
         attach_console();
-        match stf::netcfg::restore_previous() {
-            Ok(message) => println!("{message}"),
+        finish_elevated("--elevated-net-restore", stf::netcfg::restore_previous());
+    }
+    if args.iter().any(|a| a == "--elevated-smb-undo" || a == "--smb-undo") {
+        attach_console();
+        let elevated = args.iter().any(|a| a == "--elevated-smb-undo");
+        let outcome = smb::undo_share().map(|()| {
+            let _ = stf::shortcut::undo_shortcut();
+            "已復原 StF 建立的 SMB 共用、帳戶與防火牆規則。".to_string()
+        });
+        match outcome {
+            Ok(message) => {
+                if elevated {
+                    finish_elevated("--elevated-smb-undo", Ok(message));
+                }
+                println!("SMB_UNDO_OK");
+            }
             Err(e) => {
+                if elevated {
+                    finish_elevated("--elevated-smb-undo", Err(e));
+                }
                 eprintln!("{}", e.message);
                 std::process::exit(1);
             }
         }
-        return;
-    }
-    if args.iter().any(|a| a == "--elevated-smb-undo" || a == "--smb-undo") {
-        attach_console();
-        if let Err(e) = smb::undo_share() {
-            eprintln!("{}", e.message);
-            std::process::exit(1);
-        }
-        let _ = stf::shortcut::undo_shortcut();
-        println!("SMB_UNDO_OK");
         return;
     }
     if args.iter().any(|a| a == "--autostart-on" || a == "--autostart-off" || a == "--autostart-sync" || a == "--autostart-status") {
@@ -271,8 +303,28 @@ fn main() {
     }
 }
 
+fn finish_elevated(action: &str, outcome: stf::Result<String>) -> ! {
+    let code = stf::elevate::write_result(action, &outcome);
+    match &outcome {
+        Ok(message) => println!("{message}"),
+        Err(e) => eprintln!("{}", e.message),
+    }
+    std::process::exit(if outcome.is_ok() { code } else { 1 });
+}
+
 fn cli_smb_setup() -> stf::Result<()> {
-    let mut cfg = AppConfig::load().unwrap_or_default();
+    let config_exists = stf::paths::config_path().exists();
+    let ci_override = env::var("STF_SMB_PASSWORD").is_ok()
+        || env::var("STF_SMB_SHARE").is_ok()
+        || env::var("STF_SCAN_FOLDER").is_ok();
+    if !config_exists && !ci_override {
+        return Err(stf::StfError::new(stf::elevate::config_missing_message()));
+    }
+    let mut cfg = if config_exists {
+        AppConfig::load()?
+    } else {
+        AppConfig::default()
+    };
     if let Ok(folder) = env::var("STF_SCAN_FOLDER") {
         cfg.scan_folder = folder.into();
     }
@@ -285,7 +337,19 @@ fn cli_smb_setup() -> stf::Result<()> {
     let password = if let Ok(p) = env::var("STF_SMB_PASSWORD") {
         p
     } else {
-        cfg.smb_password()?
+        match cfg.smb_password() {
+            Ok(password) if !password.is_empty() => password,
+            Ok(_) => {
+                return Err(stf::StfError::new(
+                    "還沒有儲存 SMB 密碼。請回到 StF 畫面輸入密碼後再建立共用。",
+                ))
+            }
+            Err(_) => {
+                return Err(stf::StfError::new(
+                    stf::elevate::password_unreadable_message(),
+                ))
+            }
+        }
     };
     stf::credentials::validate_username(stf::credentials::AccountKind::Smb, &cfg.smb_user)?;
     stf::credentials::validate_password(stf::credentials::AccountKind::Smb, &password)?;
@@ -297,7 +361,7 @@ fn cli_smb_setup() -> stf::Result<()> {
     Ok(())
 }
 
-fn cli_smb_retarget() -> stf::Result<()> {
+fn cli_smb_retarget() -> stf::Result<String> {
     let mut cfg = AppConfig::load().unwrap_or_default();
     let folder = if let Ok(folder) = env::var("STF_SCAN_FOLDER") {
         PathBuf::from(folder)
@@ -312,11 +376,14 @@ fn cli_smb_retarget() -> stf::Result<()> {
         }
     };
     let old = smb::retarget_share(&folder)?;
-    cfg.scan_folder = folder;
+    cfg.scan_folder = folder.clone();
     cfg.save()?;
     println!("SMB_RETARGET_OK");
     println!("OLD_FOLDER {old}");
-    Ok(())
+    Ok(format!(
+        "共用已改到 {}。舊掃描檔仍在 {old}，沒有刪除或搬移。",
+        folder.display()
+    ))
 }
 
 fn cli_adopt() -> stf::Result<()> {

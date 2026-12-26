@@ -639,37 +639,10 @@ fn create_share(folder: &Path, share: &str, user: &str, already_ours: bool) -> R
     Ok(())
 }
 
-pub fn request_elevation(args: &[String]) -> Result<()> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        let exe = std::env::current_exe()?;
-        let exe_w: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        let params = args
-            .iter()
-            .map(|a| format!("\"{}\"", a.replace('"', "")))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let params_w: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
-        let verb: Vec<u16> = "runas".encode_utf16().chain(std::iter::once(0)).collect();
-        let rc = unsafe {
-            windows_sys::Win32::UI::Shell::ShellExecuteW(
-                std::ptr::null_mut(),
-                verb.as_ptr(),
-                exe_w.as_ptr(),
-                params_w.as_ptr(),
-                std::ptr::null(),
-                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-            )
-        };
-        if (rc as isize) <= 32 {
-            return Err(StfError::new("已取消系統管理員權限要求，SMB 共用沒有變更。"));
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = args;
-        Err(StfError::new("只能在 Windows 上要求系統管理員權限。"))
-    }
+pub fn request_elevation(args: &[String]) -> Result<std::sync::mpsc::Receiver<crate::elevate::ElevatedResult>> {
+    let action = args
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| StfError::new("沒有指定要執行的系統管理員操作。"))?;
+    crate::elevate::request_elevation(action)
 }

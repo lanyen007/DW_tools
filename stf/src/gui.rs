@@ -141,6 +141,9 @@ pub struct StfApp {
     net_confirm: bool,
     net_summary: String,
     smb1_status: String,
+    receive_notice: String,
+    receive_notice_ok: bool,
+    elevated_rx: Option<Receiver<stf::elevate::ElevatedResult>>,
 }
 
 enum RicohJob {
@@ -322,6 +325,9 @@ impl StfApp {
             net_confirm: false,
             net_summary: String::new(),
             smb1_status: "尚未檢查".into(),
+            receive_notice: String::new(),
+            receive_notice_ok: true,
+            elevated_rx: None,
         };
         app.refresh_shares();
         app.reload_scans();
@@ -591,6 +597,7 @@ impl eframe::App for StfApp {
             };
         }
         self.poll_health(ctx);
+        self.poll_elevation();
         ctx.request_repaint_after(Duration::from_millis(400));
         remember_main_window();
 
@@ -1622,6 +1629,7 @@ impl StfApp {
                 self.refresh_shares();
             }
         });
+        self.show_receive_notice(ui);
         ui.checkbox(
             &mut self.cfg.create_scan_shortcut,
             "建立共用完成後，在桌面建立「掃描」捷徑，並把 \\\\電腦名稱\\共用名稱 複製到剪貼簿",
@@ -1783,12 +1791,11 @@ impl StfApp {
                 self.cfg.smb_ready = true;
                 self.cfg.remember_setup_address();
                 let _ = self.cfg.save();
-                self.status = "已沿用電腦原有的共用。".into();
+                self.note_receive_ok("已沿用電腦原有的共用。");
                 self.after_share_ready();
-                self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error.clear();
                 self.reuse_mode = true;
             }
-            Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
+            Err(e) => self.note_receive_error(e.message),
         }
     }
 
@@ -1864,11 +1871,7 @@ impl StfApp {
         if !smb::is_admin() {
             let request = stf::paths::data_dir().join("retarget.txt");
             let _ = std::fs::write(&request, next.to_string_lossy().as_bytes());
-            let args = vec!["--elevated-smb-retarget".into()];
-            match smb::request_elevation(&args) {
-                Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成共用更新。".into(),
-                Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
-            }
+            self.start_elevation("--elevated-smb-retarget");
             return;
         }
         match smb::retarget_share(&next) {
@@ -1878,11 +1881,12 @@ impl StfApp {
                 self.proposed_folder = None;
                 self.confirm_retarget = false;
                 self.reload_scans();
-                self.status = format!("共用已改到新資料夾。舊掃描檔仍在 {old}，沒有刪除或搬移。");
-                self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error.clear();
+                self.note_receive_ok(&format!(
+                    "共用已改到新資料夾。舊掃描檔仍在 {old}，沒有刪除或搬移。"
+                ));
                 self.hub.lock().unwrap_or_else(|e| e.into_inner()).apply(&self.cfg);
             }
-            Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
+            Err(e) => self.note_receive_error(e.message),
         }
     }
 
@@ -1895,41 +1899,37 @@ impl StfApp {
                 .unwrap_or(false)
         {
             self.existing_account = true;
-            self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = format!(
+            self.note_receive_error(format!(
                 "「{}」已經是這台電腦上的帳戶。StF 不會更改既有帳戶的密碼。請改名，或按「使用這個帳戶並輸入原密碼」。",
                 self.cfg.smb_user
-            );
+            ));
             return;
         }
         if let Err(e) = stf::credentials::validate_username(
             stf::credentials::AccountKind::Smb,
             &self.cfg.smb_user,
         ) {
-            self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message;
+            self.note_receive_error(e.message);
             return;
         }
         if let Err(e) = stf::credentials::validate_password(
             stf::credentials::AccountKind::Smb,
             &self.smb_password_edit,
         ) {
-            self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message;
+            self.note_receive_error(e.message);
             return;
         }
         if let Err(e) = self.cfg.set_smb_password(&self.smb_password_edit) {
-            self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message;
+            self.note_receive_error(e.message);
             return;
         }
         if let Err(e) = smb::check_share_folder(&self.cfg.scan_folder) {
-            self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message;
+            self.note_receive_error(e.message);
             return;
         }
         let _ = self.cfg.save();
         if !smb::is_admin() {
-            let args = vec!["--elevated-smb-setup".into()];
-            match smb::request_elevation(&args) {
-                Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成 SMB 設定。".into(),
-                Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
-            }
+            self.start_elevation("--elevated-smb-setup");
             return;
         }
         match smb::setup_share(
@@ -1942,21 +1942,17 @@ impl StfApp {
                 self.cfg.smb_ready = true;
                 self.cfg.remember_setup_address();
                 let _ = self.cfg.save();
-                self.status = "SMB 共用已建立。".into();
+                self.note_receive_ok("SMB 共用已建立。");
                 self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error.clear();
                 self.after_share_ready();
             }
-            Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
+            Err(e) => self.note_receive_error(e.message),
         }
     }
 
     fn undo_smb(&mut self) {
         if !smb::is_admin() {
-            let args = vec!["--elevated-smb-undo".into()];
-            match smb::request_elevation(&args) {
-                Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成復原。".into(),
-                Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
-            }
+            self.start_elevation("--elevated-smb-undo");
             return;
         }
         match smb::undo_share() {
@@ -1964,9 +1960,9 @@ impl StfApp {
                 self.cfg.smb_ready = false;
                 let _ = self.cfg.save();
                 let _ = stf::shortcut::undo_shortcut();
-                self.status = "已復原 StF 建立的 SMB 共用、帳戶與防火牆規則。".into();
+                self.note_receive_ok("已復原 StF 建立的 SMB 共用、帳戶與防火牆規則。");
             }
-            Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
+            Err(e) => self.note_receive_error(e.message),
         }
     }
 
@@ -2342,12 +2338,136 @@ impl StfApp {
         ui.label("詳細步驟請看壓縮檔裡的「使用說明.txt」。");
     }
 
+    fn note_receive_ok(&mut self, message: &str) {
+        self.receive_notice_ok = true;
+        self.receive_notice = message.to_string();
+        self.status = message.to_string();
+        self.hub
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_error
+            .clear();
+    }
+
+    fn note_receive_error(&mut self, message: String) {
+        self.receive_notice_ok = false;
+        self.receive_notice = message.clone();
+        self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = message;
+    }
+
+    fn show_receive_notice(&self, ui: &mut egui::Ui) {
+        if self.receive_notice.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        if self.receive_notice_ok {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&self.receive_notice)
+                        .color(Color32::from_rgb(20, 110, 50))
+                        .size(15.0),
+                )
+                .wrap(),
+            );
+        } else {
+            egui::Frame::none()
+                .stroke(egui::Stroke::new(1.5_f32, Color32::from_rgb(170, 40, 40)))
+                .inner_margin(8.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&self.receive_notice)
+                                .color(Color32::from_rgb(170, 40, 40))
+                                .size(15.0),
+                        )
+                        .wrap(),
+                    );
+                });
+        }
+    }
+
+    fn start_elevation(&mut self, action: &str) {
+        if self.elevated_rx.is_some() {
+            self.note_receive_error("上一個系統管理員操作還沒結束。".into());
+            return;
+        }
+        match smb::request_elevation(&[action.to_string()]) {
+            Ok(rx) => {
+                self.elevated_rx = Some(rx);
+                self.note_receive_ok("正在等待系統管理員確認。完成後，這裡會顯示成功或失敗原因。");
+            }
+            Err(err) => self.note_receive_error(err.message),
+        }
+    }
+
+    fn poll_elevation(&mut self) {
+        let Some(rx) = self.elevated_rx.as_ref() else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => stf::elevate::finish_wait(
+                1,
+                None,
+                "--elevated-smb-setup",
+            ),
+        };
+        self.elevated_rx = None;
+        self.apply_elevated_result(result);
+    }
+
+    fn apply_elevated_result(&mut self, result: stf::elevate::ElevatedResult) {
+        let smb_password = self.smb_password_edit.clone();
+        let sftp_password = self.sftp_password_edit.clone();
+        let ftp_password = self.ftp_password_edit.clone();
+        if let Ok(cfg) = AppConfig::load() {
+            self.cfg = cfg;
+        }
+        self.smb_password_edit = smb_password;
+        self.sftp_password_edit = sftp_password;
+        self.ftp_password_edit = ftp_password;
+        self.refresh_shares();
+        self.reload_scans();
+        if result.action.contains("smb1") {
+            match stf::smb1::query_status() {
+                Ok(state) => self.smb1_status = state.label().into(),
+                Err(err) => self.smb1_status = err.message,
+            }
+        }
+        if result.action.contains("net-") {
+            self.adapters = stf::netcfg::list_adapters();
+            self.net_confirm = false;
+        }
+        if result.action == "--elevated-smb-retarget" && result.ok {
+            self.proposed_folder = None;
+            self.confirm_retarget = false;
+        }
+        self.hub.lock().unwrap_or_else(|e| e.into_inner()).apply(&self.cfg);
+        if result.ok {
+            self.note_receive_ok(&result.message);
+            if result.action == "--elevated-smb-setup" {
+                self.after_share_ready();
+            }
+        } else {
+            self.note_receive_error(result.message);
+        }
+    }
+
     fn after_share_ready(&mut self) {
         let unc = stf::shortcut::unc_path(&netinfo::computer_name(), &self.cfg.smb_share);
         if let Ok(mut clip) = arboard::Clipboard::new() {
             let _ = clip.set_text(unc.clone());
         }
-        self.status = format!("已複製 {unc}");
+        let copied = format!("已複製 {unc}");
+        self.status = copied.clone();
+        if self.receive_notice_ok {
+            if self.receive_notice.is_empty() {
+                self.receive_notice = copied;
+            } else if !self.receive_notice.contains("已複製") {
+                self.receive_notice = format!("{} {copied}", self.receive_notice);
+            }
+        }
         if self.cfg.create_scan_shortcut {
             self.finish_shortcut(false);
         }
@@ -2360,12 +2480,15 @@ impl StfApp {
                 self.shortcut_conflict = false;
                 let unc = stf::shortcut::unc_path(&netinfo::computer_name(), &self.cfg.smb_share);
                 self.status = format!("{message} 已複製 {unc}");
+                if self.receive_notice_ok {
+                    self.receive_notice = self.status.clone();
+                }
             }
             Err(err) => {
                 if err.message.contains("不會直接覆寫") {
                     self.shortcut_conflict = true;
                 }
-                self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = err.message;
+                self.note_receive_error(err.message);
             }
         }
     }
@@ -2602,10 +2725,7 @@ impl StfApp {
                     stf::paths::data_dir().join("net-apply.json"),
                     serde_json::to_string(&req).unwrap_or_default(),
                 );
-                match smb::request_elevation(&["--elevated-net-apply".into()]) {
-                    Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成固定 IP。".into(),
-                    Err(err) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = err.message,
-                }
+                self.start_elevation("--elevated-net-apply");
             } else {
                 match stf::netcfg::apply_static(&req, true) {
                     Ok(message) => {
@@ -2618,10 +2738,7 @@ impl StfApp {
         }
         if ui.button("復原先前網路設定").clicked() {
             if !smb::is_admin() {
-                match smb::request_elevation(&["--elevated-net-restore".into()]) {
-                    Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗復原網路設定。".into(),
-                    Err(err) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = err.message,
-                }
+                self.start_elevation("--elevated-net-restore");
             } else {
                 match stf::netcfg::restore_previous() {
                     Ok(message) => self.status = message,
@@ -2678,10 +2795,7 @@ impl StfApp {
     fn change_smb1(&mut self, enable: bool) {
         if !smb::is_admin() {
             let arg = if enable { "--elevated-smb1-on" } else { "--elevated-smb1-off" };
-            match smb::request_elevation(&[arg.into()]) {
-                Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成 SMB1 變更。".into(),
-                Err(err) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = err.message,
-            }
+            self.start_elevation(arg);
             return;
         }
         match stf::smb1::set_enabled(enable) {

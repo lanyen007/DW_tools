@@ -7,6 +7,7 @@ pub mod error;
 pub mod files;
 pub mod health;
 pub mod hidden;
+pub mod icon;
 pub mod instance;
 pub mod notify;
 pub mod firewall;

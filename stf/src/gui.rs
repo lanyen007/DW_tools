@@ -3236,7 +3236,7 @@ fn create_tray() -> Option<tray_icon::TrayIcon> {
     let quit = tray_icon::menu::MenuItem::with_id("quit", "結束", true, None);
     let _ = menu.append(&show);
     let _ = menu.append(&quit);
-    let icon = tray_icon::Icon::from_rgba(icon_rgba(), 16, 16).ok()?;
+    let icon = tray_icon::Icon::from_rgba(stf::icon::rgba(32), 32, 32).ok()?;
     tray_icon::TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip("StF 掃描到資料夾")
@@ -3245,26 +3245,17 @@ fn create_tray() -> Option<tray_icon::TrayIcon> {
         .ok()
 }
 
-fn icon_rgba() -> Vec<u8> {
-    let mut px = vec![0u8; 16 * 16 * 4];
-    for y in 0..16 {
-        for x in 0..16 {
-            let i = (y * 16 + x) * 4;
-            px[i] = 30;
-            px[i + 1] = 90;
-            px[i + 2] = 150;
-            px[i + 3] = 255;
-        }
-    }
-    px
-}
-
 pub fn run_gui(cfg: AppConfig, start_hidden: bool, instance: &InstanceGuard) -> eframe::Result<()> {
     start_background_wake(instance, true);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1180.0, 760.0])
         .with_min_inner_size([760.0, 520.0])
-        .with_title("StF 掃描到資料夾");
+        .with_title("StF 掃描到資料夾")
+        .with_icon(egui::IconData {
+            rgba: stf::icon::rgba(32),
+            width: 32,
+            height: 32,
+        });
     if let Ok(scale) = std::env::var("STF_WINDOW") {
         if scale == "narrow" {
             viewport = viewport.with_inner_size([760.0, 520.0]);

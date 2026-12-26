@@ -31,7 +31,9 @@ jobs:
         timeout-minutes: 12
         run: |
           python -m pip install --disable-pip-version-check "pypdf[crypto]" | Out-Host
+          $env:STF_ICON_PREVIEW_DIR = (Join-Path (Get-Location) 'dist')
           cargo test --locked -- --test-threads=1
+          python -c "from PIL import Image; im=Image.open('dist/icon-32.png'); im.resize((256,256), Image.NEAREST).save('dist/icon-preview.png')"
 
       - name: Release build
         timeout-minutes: 12
@@ -204,5 +206,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: StF-screenshots
-          path: stf/dist/screenshots
+          path: |
+            stf/dist/screenshots
+            stf/dist/icon-preview.png
           if-no-files-found: warn

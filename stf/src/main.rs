@@ -105,12 +105,83 @@ fn main() {
         }
         return;
     }
+    if args.iter().any(|a| a == "--list-adapters") {
+        attach_console();
+        for adapter in stf::netcfg::list_adapters() {
+            println!(
+                "{}|{}|{}|{}|{}|{}",
+                adapter.name,
+                if adapter.dhcp { "dhcp" } else { "static" },
+                adapter.ipv4,
+                adapter.mask,
+                adapter.gateway,
+                adapter.dns.join(",")
+            );
+        }
+        println!("ADAPTERS_OK");
+        return;
+    }
+    if args.iter().any(|a| a == "--smb1-status") {
+        attach_console();
+        match stf::smb1::query_status() {
+            Ok(state) => {
+                println!("SMB1_STATE {}", state.label());
+                println!("SMB1_OK");
+            }
+            Err(e) => {
+                eprintln!("{}", e.message);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--elevated-smb1-on" || a == "--elevated-smb1-off") {
+        attach_console();
+        let enable = args.iter().any(|a| a == "--elevated-smb1-on");
+        match stf::smb1::set_enabled(enable) {
+            Ok(state) => println!("SMB1_STATE {}", state.label()),
+            Err(e) => {
+                eprintln!("{}", e.message);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--elevated-net-apply") {
+        attach_console();
+        let path = stf::paths::data_dir().join("net-apply.json");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
+        match serde_json::from_str::<stf::netcfg::StaticRequest>(&text)
+            .map_err(|_| stf::StfError::new("固定 IP 的確認資料不完整。"))
+            .and_then(|req| stf::netcfg::apply_static(&req, true))
+        {
+            Ok(message) => println!("{message}"),
+            Err(e) => {
+                eprintln!("{}", e.message);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--elevated-net-restore") {
+        attach_console();
+        match stf::netcfg::restore_previous() {
+            Ok(message) => println!("{message}"),
+            Err(e) => {
+                eprintln!("{}", e.message);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--elevated-smb-undo" || a == "--smb-undo") {
         attach_console();
         if let Err(e) = smb::undo_share() {
             eprintln!("{}", e.message);
             std::process::exit(1);
         }
+        let _ = stf::shortcut::undo_shortcut();
         println!("SMB_UNDO_OK");
         return;
     }

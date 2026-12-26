@@ -119,6 +119,33 @@ pub struct StfApp {
     pdf_busy: bool,
     pdf_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pdf_rx: Option<Receiver<String>>,
+    shortcut_conflict: bool,
+    printer_note: String,
+    ricoh_admin_user: String,
+    ricoh_admin_password: String,
+    ricoh_show_password: bool,
+    ricoh_entries: Vec<stf::ricoh::RicohEntry>,
+    ricoh_selected: Option<u32>,
+    ricoh_add_new: bool,
+    ricoh_new_name: String,
+    ricoh_status: String,
+    ricoh_busy: bool,
+    ricoh_rx: Option<Receiver<Result<RicohJob, String>>>,
+    adapters: Vec<stf::netcfg::AdapterInfo>,
+    adapter_name: String,
+    net_ip: String,
+    net_mask: String,
+    net_gateway: String,
+    net_dns1: String,
+    net_dns2: String,
+    net_confirm: bool,
+    net_summary: String,
+    smb1_status: String,
+}
+
+enum RicohJob {
+    Listed(Vec<stf::ricoh::RicohEntry>),
+    Wrote(String),
 }
 
 struct CiShots {
@@ -273,6 +300,28 @@ impl StfApp {
             pdf_busy: false,
             pdf_cancel: None,
             pdf_rx: None,
+            shortcut_conflict: false,
+            printer_note: String::new(),
+            ricoh_admin_user: "admin".into(),
+            ricoh_admin_password: String::new(),
+            ricoh_show_password: false,
+            ricoh_entries: Vec::new(),
+            ricoh_selected: None,
+            ricoh_add_new: false,
+            ricoh_new_name: "掃描到資料夾".into(),
+            ricoh_status: String::new(),
+            ricoh_busy: false,
+            ricoh_rx: None,
+            adapters: Vec::new(),
+            adapter_name: String::new(),
+            net_ip: String::new(),
+            net_mask: String::new(),
+            net_gateway: String::new(),
+            net_dns1: String::new(),
+            net_dns2: String::new(),
+            net_confirm: false,
+            net_summary: String::new(),
+            smb1_status: "尚未檢查".into(),
         };
         app.refresh_shares();
         app.reload_scans();
@@ -1573,6 +1622,25 @@ impl StfApp {
                 self.refresh_shares();
             }
         });
+        ui.checkbox(
+            &mut self.cfg.create_scan_shortcut,
+            "建立共用完成後，在桌面建立「掃描」捷徑，並把 \\\\電腦名稱\\共用名稱 複製到剪貼簿",
+        );
+        if self.shortcut_conflict {
+            ui.colored_label(
+                Color32::from_rgb(140, 80, 20),
+                "桌面已有不是 StF 建立的「掃描.lnk」。StF 不會直接覆寫。",
+            );
+            ui.horizontal(|ui| {
+                if ui.button("覆寫成 StF 的掃描捷徑").clicked() {
+                    self.finish_shortcut(true);
+                }
+                if ui.button("保留原有捷徑").clicked() {
+                    self.shortcut_conflict = false;
+                    self.status = "已保留桌面上原有的「掃描.lnk」。".into();
+                }
+            });
+        }
 
         ui.separator();
         ui.checkbox(&mut self.cfg.sftp_enabled, "啟用 SFTP（較新的 Fuji 機型可用）");
@@ -1652,6 +1720,11 @@ impl StfApp {
         if ui.button("儲存並套用").clicked() {
             self.save_and_apply();
         }
+
+        ui.separator();
+        self.ui_static_ip(ui);
+        ui.separator();
+        self.ui_smb1(ui);
     }
 
     fn refresh_shares(&mut self) {
@@ -1711,6 +1784,7 @@ impl StfApp {
                 self.cfg.remember_setup_address();
                 let _ = self.cfg.save();
                 self.status = "已沿用電腦原有的共用。".into();
+                self.after_share_ready();
                 self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error.clear();
                 self.reuse_mode = true;
             }
@@ -1870,6 +1944,7 @@ impl StfApp {
                 let _ = self.cfg.save();
                 self.status = "SMB 共用已建立。".into();
                 self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error.clear();
+                self.after_share_ready();
             }
             Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
         }
@@ -1888,6 +1963,7 @@ impl StfApp {
             Ok(()) => {
                 self.cfg.smb_ready = false;
                 let _ = self.cfg.save();
+                let _ = stf::shortcut::undo_shortcut();
                 self.status = "已復原 StF 建立的 SMB 共用、帳戶與防火牆規則。".into();
             }
             Err(e) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = e.message,
@@ -2045,6 +2121,14 @@ impl StfApp {
                 Color32::from_rgb(140, 80, 20),
                 "尚未設定 SMB 密碼。請先到「接收設定」建立共用。",
             );
+        }
+        ui.separator();
+        self.ui_printer_tools(ui);
+        if matches!(brand, Brand::Ricoh) {
+            ui.separator();
+            self.ui_ricoh_book(ui);
+        } else {
+            ui.label("這一版不會寫入這台影印機的通訊錄。請複製上面的資料，或開啟影印機網頁後自行填寫。");
         }
     }
 
@@ -2251,7 +2335,362 @@ impl StfApp {
         ui.label("4. 掃描完成且檔案傳完後，清單會自動出現新檔。");
         ui.label("5. FTP 預設關閉，因為沒有加密。");
         ui.label("6. 刪除的檔案會進入資源回收筒。");
+        ui.label("7. 建立共用後，可在桌面建立「掃描」捷徑，並複製共用路徑。");
+        ui.label("8. 各廠牌設定頁可偵測預設印表機 IP，並開啟影印機網頁。");
+        ui.label("9. Ricoh 設定頁可手動讀取與寫入通訊錄。這項尚未在 Ricoh 實機驗證。");
+        ui.label("10. 固定 IP 與 SMB1 是接收設定頁裡的獨立進階項目，不會在建立共用時自動變更。");
         ui.label("詳細步驟請看壓縮檔裡的「使用說明.txt」。");
+    }
+
+    fn after_share_ready(&mut self) {
+        let unc = stf::shortcut::unc_path(&netinfo::computer_name(), &self.cfg.smb_share);
+        if let Ok(mut clip) = arboard::Clipboard::new() {
+            let _ = clip.set_text(unc.clone());
+        }
+        self.status = format!("已複製 {unc}");
+        if self.cfg.create_scan_shortcut {
+            self.finish_shortcut(false);
+        }
+        let _ = self.cfg.save();
+    }
+
+    fn finish_shortcut(&mut self, overwrite: bool) {
+        match stf::shortcut::create_shortcut(&self.cfg.scan_folder, overwrite) {
+            Ok(message) => {
+                self.shortcut_conflict = false;
+                let unc = stf::shortcut::unc_path(&netinfo::computer_name(), &self.cfg.smb_share);
+                self.status = format!("{message} 已複製 {unc}");
+            }
+            Err(err) => {
+                if err.message.contains("不會直接覆寫") {
+                    self.shortcut_conflict = true;
+                }
+                self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = err.message;
+            }
+        }
+    }
+
+    fn ui_printer_tools(&mut self, ui: &mut egui::Ui) {
+        ui.heading("影印機網頁");
+        ui.label("可偵測 Windows 預設印表機的 IP。若連接埠是 WSD 或 USB，讀不到 IP，請手動輸入。");
+        ui.horizontal(|ui| {
+            if ui.button("偵測預設印表機 IP").clicked() {
+                let found = stf::printer::detect_default_printer();
+                self.printer_note = found.note;
+                if let Some(host) = found.host {
+                    self.cfg.copier_web_host = host;
+                }
+            }
+            if ui.button("開啟影印機網頁").clicked() {
+                match stf::printer::open_copier_page(&self.cfg.copier_web_host) {
+                    Ok(message) => self.status = message,
+                    Err(err) => {
+                        self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = err.message
+                    }
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("影印機 IP");
+            ui.text_edit_singleline(&mut self.cfg.copier_web_host);
+        });
+        if !self.printer_note.is_empty() {
+            ui.label(&self.printer_note);
+        }
+    }
+
+    fn poll_ricoh(&mut self) {
+        if let Some(rx) = &self.ricoh_rx {
+            if let Ok(result) = rx.try_recv() {
+                self.ricoh_busy = false;
+                self.ricoh_rx = None;
+                match result {
+                    Ok(RicohJob::Listed(entries)) => {
+                        self.ricoh_status = format!("已讀取 {} 筆通訊錄。請選擇要更新的一筆，或選擇新增。", entries.len());
+                        self.ricoh_entries = entries;
+                    }
+                    Ok(RicohJob::Wrote(message)) => self.ricoh_status = message,
+                    Err(message) => self.ricoh_status = message,
+                }
+            }
+        }
+    }
+
+    fn ui_ricoh_book(&mut self, ui: &mut egui::Ui) {
+        self.poll_ricoh();
+        ui.heading("寫入 Ricoh 通訊錄");
+        ui.colored_label(
+            Color32::from_rgb(140, 80, 20),
+            "尚未在 Ricoh 實機驗證。只有您按下按鈕時才會連線，開機或背景檢查都不會寫入。",
+        );
+        ui.label("請先讀取通訊錄，再選擇要更新的一筆，或明確選擇新增一筆。寫入前會先備份，而且只改選定的那一筆。");
+        if self.cfg.copier_web_host.trim().is_empty() {
+            ui.label("請先在上面填寫影印機 IP。");
+        }
+        ui.horizontal(|ui| {
+            ui.label("管理員帳號");
+            ui.text_edit_singleline(&mut self.ricoh_admin_user);
+        });
+        let hide = std::env::var("STF_CI_SCREENSHOTS").is_ok();
+        ui.horizontal(|ui| {
+            ui.label("管理員密碼");
+            if hide {
+                ui.label("（畫面截圖不顯示密碼）");
+            } else {
+                ui.add(egui::TextEdit::singleline(&mut self.ricoh_admin_password).password(!self.ricoh_show_password));
+                ui.checkbox(&mut self.ricoh_show_password, "顯示密碼");
+            }
+        });
+        if ui.button("讀取通訊錄").clicked() && !self.ricoh_busy {
+            self.start_ricoh_list();
+        }
+        if self.ricoh_busy {
+            ui.label("正在連線影印機…");
+        }
+        for entry in self.ricoh_entries.clone() {
+            let label = format!("{}  {}  {}", entry.id, entry.name, entry.path);
+            if ui
+                .selectable_label(self.ricoh_selected == Some(entry.id) && !self.ricoh_add_new, label)
+                .clicked()
+            {
+                self.ricoh_selected = Some(entry.id);
+                self.ricoh_add_new = false;
+            }
+        }
+        if ui
+            .selectable_label(self.ricoh_add_new, "新增一筆掃描目的地")
+            .clicked()
+        {
+            self.ricoh_add_new = true;
+            self.ricoh_selected = None;
+        }
+        if self.ricoh_add_new {
+            ui.horizontal(|ui| {
+                ui.label("新項目名稱");
+                ui.text_edit_singleline(&mut self.ricoh_new_name);
+            });
+        }
+        if ui.button("寫入選定的通訊錄項目").clicked() && !self.ricoh_busy {
+            self.start_ricoh_write();
+        }
+        if !self.ricoh_status.is_empty() {
+            ui.label(&self.ricoh_status);
+        }
+    }
+
+    fn start_ricoh_list(&mut self) {
+        let host = self.cfg.copier_web_host.clone();
+        let user = self.ricoh_admin_user.clone();
+        let password = self.ricoh_admin_password.clone();
+        let (tx, rx) = mpsc::channel();
+        self.ricoh_rx = Some(rx);
+        self.ricoh_busy = true;
+        self.ricoh_status = "正在讀取通訊錄…".into();
+        std::thread::spawn(move || {
+            let result = stf::ricoh::list_entries(&host, &user, &password)
+                .map(RicohJob::Listed)
+                .map_err(|err| err.message);
+            let _ = tx.send(result);
+        });
+    }
+
+    fn start_ricoh_write(&mut self) {
+        if !self.ricoh_add_new && self.ricoh_selected.is_none() {
+            self.ricoh_status = "請先選擇要更新的通訊錄項目，或選擇新增一筆。".into();
+            return;
+        }
+        let selected = self
+            .ricoh_selected
+            .and_then(|id| self.ricoh_entries.iter().find(|entry| entry.id == id).cloned());
+        let name = if self.ricoh_add_new {
+            self.ricoh_new_name.clone()
+        } else {
+            selected.as_ref().map(|entry| entry.name.clone()).unwrap_or_default()
+        };
+        let folder_password = if self.smb_password_edit.is_empty() {
+            self.cfg.smb_password().unwrap_or_default()
+        } else {
+            self.smb_password_edit.clone()
+        };
+        let req = stf::ricoh::FolderWrite {
+            host: self.cfg.copier_web_host.clone(),
+            admin_user: self.ricoh_admin_user.clone(),
+            admin_password: self.ricoh_admin_password.clone(),
+            entry_id: if self.ricoh_add_new { None } else { self.ricoh_selected },
+            expected_name: selected.map(|entry| entry.name).unwrap_or_default(),
+            new_name: name,
+            path: format!("\\\\{}\\{}", netinfo::computer_name(), self.cfg.smb_share),
+            account: format!("{}\\{}", netinfo::computer_name(), self.cfg.smb_user),
+            folder_password,
+        };
+        let (tx, rx) = mpsc::channel();
+        self.ricoh_rx = Some(rx);
+        self.ricoh_busy = true;
+        self.ricoh_status = "正在備份並寫入選定的項目…".into();
+        std::thread::spawn(move || {
+            let result = stf::ricoh::write_folder(&req)
+                .map(RicohJob::Wrote)
+                .map_err(|err| err.message);
+            let _ = tx.send(result);
+        });
+    }
+
+    fn ui_static_ip(&mut self, ui: &mut egui::Ui) {
+        ui.heading("固定 IP（進階）");
+        ui.label("這一段和建立共用分開。變更前會先備份目前的 IP、DHCP 與 DNS，並顯示變更前後內容。");
+        if ui.button("讀取網卡").clicked() {
+            self.adapters = stf::netcfg::list_adapters();
+            if self.adapter_name.is_empty() {
+                if let Some(first) = self.adapters.first() {
+                    self.fill_adapter(first.clone());
+                }
+            }
+        }
+        if self.adapters.is_empty() {
+            ui.label("尚未讀取網卡，或這台電腦沒有已連線的一般網卡。");
+        }
+        for adapter in self.adapters.clone() {
+            let label = format!(
+                "{}  {}  {}  遮罩 {}  閘道 {}  DNS {}",
+                adapter.name,
+                if adapter.dhcp { "DHCP" } else { "固定 IP" },
+                adapter.ipv4,
+                adapter.mask,
+                adapter.gateway,
+                adapter.dns.join("、")
+            );
+            if ui.selectable_label(self.adapter_name == adapter.name, label).clicked() {
+                self.fill_adapter(adapter);
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("IPv4");
+            ui.text_edit_singleline(&mut self.net_ip);
+            ui.label("遮罩");
+            ui.text_edit_singleline(&mut self.net_mask);
+        });
+        ui.horizontal(|ui| {
+            ui.label("閘道");
+            ui.text_edit_singleline(&mut self.net_gateway);
+            ui.label("主要 DNS");
+            ui.text_edit_singleline(&mut self.net_dns1);
+            ui.label("次要 DNS");
+            ui.text_edit_singleline(&mut self.net_dns2);
+        });
+        if ui.button("顯示變更摘要").clicked() {
+            let req = self.net_request();
+            match stf::netcfg::validate_static(&req) {
+                Ok(()) => {
+                    if let Some(adapter) = self.adapters.iter().find(|item| item.name == self.adapter_name) {
+                        self.net_summary = stf::netcfg::change_summary(adapter, &req);
+                        self.net_confirm = true;
+                    } else {
+                        self.net_summary = "請先選擇網卡。".into();
+                    }
+                }
+                Err(err) => self.net_summary = err.message,
+            }
+        }
+        if !self.net_summary.is_empty() {
+            ui.label(&self.net_summary);
+        }
+        if self.net_confirm && ui.button("確認套用固定 IP").clicked() {
+            let req = self.net_request();
+            if !smb::is_admin() {
+                let _ = std::fs::create_dir_all(stf::paths::data_dir());
+                let _ = std::fs::write(
+                    stf::paths::data_dir().join("net-apply.json"),
+                    serde_json::to_string(&req).unwrap_or_default(),
+                );
+                match smb::request_elevation(&["--elevated-net-apply".into()]) {
+                    Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成固定 IP。".into(),
+                    Err(err) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = err.message,
+                }
+            } else {
+                match stf::netcfg::apply_static(&req, true) {
+                    Ok(message) => {
+                        self.status = message;
+                        self.net_confirm = false;
+                    }
+                    Err(err) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = err.message,
+                }
+            }
+        }
+        if ui.button("復原先前網路設定").clicked() {
+            if !smb::is_admin() {
+                match smb::request_elevation(&["--elevated-net-restore".into()]) {
+                    Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗復原網路設定。".into(),
+                    Err(err) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = err.message,
+                }
+            } else {
+                match stf::netcfg::restore_previous() {
+                    Ok(message) => self.status = message,
+                    Err(err) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = err.message,
+                }
+            }
+        }
+    }
+
+    fn fill_adapter(&mut self, adapter: stf::netcfg::AdapterInfo) {
+        self.adapter_name = adapter.name;
+        self.net_ip = adapter.ipv4;
+        self.net_mask = adapter.mask;
+        self.net_gateway = adapter.gateway;
+        self.net_dns1 = adapter.dns.first().cloned().unwrap_or_default();
+        self.net_dns2 = adapter.dns.get(1).cloned().unwrap_or_default();
+        self.net_confirm = false;
+    }
+
+    fn net_request(&self) -> stf::netcfg::StaticRequest {
+        stf::netcfg::StaticRequest {
+            adapter: self.adapter_name.clone(),
+            ipv4: self.net_ip.clone(),
+            mask: self.net_mask.clone(),
+            gateway: self.net_gateway.clone(),
+            dns1: self.net_dns1.clone(),
+            dns2: self.net_dns2.clone(),
+        }
+    }
+
+    fn ui_smb1(&mut self, ui: &mut egui::Ui) {
+        ui.heading("SMB1（進階）");
+        ui.colored_label(
+            Color32::from_rgb(140, 80, 20),
+            "SMB1 是過時協定，有安全風險。只有無法改用 FTP 的舊機型才考慮開啟。變更後通常需要重新開機才會生效。StF 不會自動重新開機。",
+        );
+        ui.label(format!("目前狀態：{}", self.smb1_status));
+        ui.horizontal(|ui| {
+            if ui.button("檢查 SMB1 狀態").clicked() {
+                match stf::smb1::query_status() {
+                    Ok(state) => self.smb1_status = state.label().into(),
+                    Err(err) => self.smb1_status = err.message,
+                }
+            }
+            if ui.button("開啟 SMB1").clicked() {
+                self.change_smb1(true);
+            }
+            if ui.button("關閉 SMB1").clicked() {
+                self.change_smb1(false);
+            }
+        });
+    }
+
+    fn change_smb1(&mut self, enable: bool) {
+        if !smb::is_admin() {
+            let arg = if enable { "--elevated-smb1-on" } else { "--elevated-smb1-off" };
+            match smb::request_elevation(&[arg.into()]) {
+                Ok(()) => self.status = "已開啟系統管理員視窗，請在該視窗完成 SMB1 變更。".into(),
+                Err(err) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = err.message,
+            }
+            return;
+        }
+        match stf::smb1::set_enabled(enable) {
+            Ok(state) => {
+                self.smb1_status = state.label().into();
+                self.status = "SMB1 設定已送出。通常需要重新開機後才會生效。".into();
+            }
+            Err(err) => self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error = err.message,
+        }
     }
 }
 

@@ -146,6 +146,9 @@ Capture-Page '13-main-scale-125.png' 'main' 'light' '' '1.25'
 Capture-Page '14-main-scale-150.png' 'main' 'light' '' '1.5'
 Capture-Page '15-pdf-narrow.png' 'pdf' 'light' 'narrow' ''
 Capture-Page '16-help.png' 'help' 'light' 'narrow' ''
+Capture-Page '17-setup-sharp.png' 'setup-sharp' 'light' '' ''
+Capture-Page '18-setup-fuji-dark.png' 'setup-fuji' 'dark' '' ''
+Capture-Page '19-setup-ricoh-dark.png' 'setup-ricoh' 'dark' 'narrow' ''
 
 $fontCheck = Join-Path $out '04-chinese-font.png'
 $bmp = New-Object System.Drawing.Bitmap 640, 120

@@ -41,6 +41,7 @@ parking_lot = "0.12"
 log = "0.4"
 lopdf = "0.48"
 fontdue = "0.9"
+native-tls = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

@@ -13,7 +13,7 @@ on:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 55
     defaults:
       run:
         shell: pwsh
@@ -120,10 +120,26 @@ jobs:
           }
           if ($health.ExitCode -ne 0) { throw "health check failed with $($health.ExitCode)" }
 
+      - name: Read-only adapter and SMB1 status
+        id: readonly
+        if: always()
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'dist\StF\StF.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw 'StF.exe missing' }
+          $adapters = & $exe --list-adapters
+          if ($LASTEXITCODE -ne 0) { throw 'adapter list failed' }
+          if (-not ($adapters -match 'ADAPTERS_OK')) { throw 'adapter list did not finish' }
+          $smb1 = & $exe --smb1-status
+          if ($LASTEXITCODE -ne 0) { throw 'SMB1 status query failed' }
+          if (-not ($smb1 -match 'SMB1_OK')) { throw 'SMB1 status query did not finish' }
+          Write-Host 'READONLY_OK'
+
       - name: Start exe and capture screenshots
         id: shots
         if: always()
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           $ErrorActionPreference = 'Stop'
           $env:STF_EXE = (Resolve-Path 'dist\StF\StF.exe').Path
@@ -138,9 +154,6 @@ jobs:
         timeout-minutes: 2
         run: |
           $failed = @()
-          foreach ($id in @('password_probe','e2e','shares','drives','lifecycle','health','shots')) {
-            $outcome = '${{ steps.password_probe.outcome }}'
-          }
           $pairs = @{
             password_probe = '${{ steps.password_probe.outcome }}'
             e2e = '${{ steps.e2e.outcome }}'
@@ -148,6 +161,7 @@ jobs:
             drives = '${{ steps.drives.outcome }}'
             lifecycle = '${{ steps.lifecycle.outcome }}'
             health = '${{ steps.health.outcome }}'
+            readonly = '${{ steps.readonly.outcome }}'
             shots = '${{ steps.shots.outcome }}'
           }
           foreach ($key in $pairs.Keys) {

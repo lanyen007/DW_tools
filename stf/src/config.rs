@@ -46,6 +46,14 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default = "default_split")]
     pub list_split: f32,
+    #[serde(default = "default_true")]
+    pub create_scan_shortcut: bool,
+    #[serde(default)]
+    pub copier_web_host: String,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_theme() -> String {
@@ -88,6 +96,8 @@ impl Default for AppConfig {
             interval_check_minutes: 5,
             theme: "system".into(),
             list_split: 0.38,
+            create_scan_shortcut: true,
+            copier_web_host: String::new(),
         }
     }
 }

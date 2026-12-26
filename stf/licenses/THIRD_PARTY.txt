@@ -17,5 +17,6 @@ StF 第三方元件授權摘要
 - lopdf：MIT
 - fontdue：MIT OR Apache-2.0 OR Zlib
 - Noto Sans TC：SIL Open Font License 1.1，見 OFL.txt
+- native-tls：MIT OR Apache-2.0
 
 以上授權都允許在本程式中再散布。

@@ -2695,8 +2695,13 @@ impl StfApp {
 }
 
 fn scroll_page(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
-    // Keep the scroll viewport inside the central panel so the status bar cannot cover the last row.
-    let max_h = ui.available_height().max(48.0);
+    // The status bar sits directly under the central panel. Leave a gap so the last row
+    // can scroll fully into view instead of being covered.
+    let max_h = (ui.available_height() - 28.0).max(48.0);
+    let clip = ui.clip_rect();
+    let mut limited = clip;
+    limited.max.y = (clip.min.y + max_h).min(clip.max.y);
+    ui.set_clip_rect(limited);
     egui::ScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
@@ -2704,8 +2709,9 @@ fn scroll_page(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .show(ui, |ui| {
             add(ui);
-            ui.add_space(8.0);
+            ui.add_space(12.0);
         });
+    ui.set_clip_rect(clip);
 }
 
 fn password_row(

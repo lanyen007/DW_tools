@@ -10,17 +10,17 @@ pub fn rgba(size: u32) -> Vec<u8> {
     let size = size.max(1);
     let border = border_px(size);
     let inset = border + (size / 16).max(1);
-    let stroke = (size as f32 * 0.16).max(2.0);
+    let stroke = (size as f32 * 0.18).max(2.0);
     let content = (size - inset * 2).max(1) as f32;
     let points = [
-        (0.78, 0.16),
-        (0.30, 0.16),
-        (0.18, 0.30),
+        (0.78, 0.12),
+        (0.30, 0.12),
+        (0.18, 0.28),
         (0.30, 0.46),
         (0.70, 0.54),
-        (0.82, 0.70),
-        (0.70, 0.84),
-        (0.22, 0.84),
+        (0.82, 0.72),
+        (0.70, 0.88),
+        (0.22, 0.88),
     ];
     let mut out = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {
@@ -158,6 +158,24 @@ mod tests {
             assert!(black > (size * size / 4) as usize, "{size}px icon background is missing");
             let mid = ((size / 2 * size + size / 2) * 4) as usize;
             assert_eq!(&px[mid..mid + 3], &[0xff, 0xff, 0xff], "{size}px center is not the white S");
+            if size == 16 || size == 32 {
+                let mut min_y = size;
+                let mut max_y = 0;
+                for y in 0..size {
+                    for x in 0..size {
+                        let i = ((y * size + x) * 4) as usize;
+                        if px[i] > 240 && px[i + 1] > 240 && px[i + 2] > 240 {
+                            min_y = min_y.min(y);
+                            max_y = max_y.max(y);
+                        }
+                    }
+                }
+                let height = (max_y - min_y + 1) as f32 / size as f32;
+                assert!(
+                    (0.70..=0.75).contains(&height),
+                    "{size}px S height {height} is outside 70-75%"
+                );
+            }
         }
     }
 
@@ -172,6 +190,23 @@ mod tests {
             img.save(std::path::Path::new(&dir).join(format!("icon-{size}.png")))
                 .unwrap();
         }
+        let src = rgba(32);
+        let scale = 8u32;
+        let mut preview = image::RgbaImage::new(32 * scale, 32 * scale);
+        for y in 0..32 {
+            for x in 0..32 {
+                let i = ((y * 32 + x) * 4) as usize;
+                let pixel = image::Rgba([src[i], src[i + 1], src[i + 2], src[i + 3]]);
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        preview.put_pixel(x * scale + dx, y * scale + dy, pixel);
+                    }
+                }
+            }
+        }
+        preview
+            .save(std::path::Path::new(&dir).join("icon-preview.png"))
+            .unwrap();
     }
 
     #[test]

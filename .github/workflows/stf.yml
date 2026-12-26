@@ -33,7 +33,7 @@ jobs:
           python -m pip install --disable-pip-version-check "pypdf[crypto]" | Out-Host
           $env:STF_ICON_PREVIEW_DIR = (Join-Path (Get-Location) 'dist')
           cargo test --locked -- --test-threads=1
-          python -c "from PIL import Image; im=Image.open('dist/icon-32.png'); im.resize((256,256), Image.NEAREST).save('dist/icon-preview.png')"
+          if (-not (Test-Path -LiteralPath 'dist\icon-preview.png')) { throw 'icon preview missing' }
 
       - name: Release build
         timeout-minutes: 12

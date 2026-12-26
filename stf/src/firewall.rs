@@ -1,5 +1,6 @@
 use crate::error::{Result, StfError};
-use std::process::Command;
+#[cfg(windows)]
+use crate::hidden::hidden_command;
 
 pub const RULE_SMB: &str = "StF-SMB-In";
 pub const RULE_SFTP: &str = "StF-SFTP-In";
@@ -9,7 +10,7 @@ pub const RULE_FTP_PASV: &str = "StF-FTP-PASV-In";
 pub fn rule_exists(name: &str) -> bool {
     #[cfg(windows)]
     {
-        Command::new("netsh")
+        hidden_command("netsh")
             .args(["advfirewall", "firewall", "show", "rule", &format!("name={name}")])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -28,7 +29,7 @@ pub fn add_tcp_rule(name: &str, ports: &str) -> Result<()> {
     #[cfg(windows)]
     {
         let _ = delete_rule(name);
-        let out = Command::new("netsh")
+        let out = hidden_command("netsh")
             .args([
                 "advfirewall",
                 "firewall",
@@ -61,7 +62,7 @@ pub fn add_tcp_rule(name: &str, ports: &str) -> Result<()> {
 pub fn delete_rule(name: &str) -> Result<()> {
     #[cfg(windows)]
     {
-        let _ = Command::new("netsh")
+        let _ = hidden_command("netsh")
             .args([
                 "advfirewall",
                 "firewall",

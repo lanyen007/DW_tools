@@ -5,6 +5,7 @@ pub mod credentials;
 pub mod error;
 pub mod files;
 pub mod health;
+pub mod hidden;
 pub mod instance;
 pub mod notify;
 pub mod firewall;

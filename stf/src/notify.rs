@@ -45,7 +45,7 @@ fn show_windows(title: &str, body: &str) {
         title.replace('\'', ""),
         body.replace('\'', "")
     );
-    let _ = std::process::Command::new("powershell")
+    let _ = crate::hidden::hidden_command("powershell")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

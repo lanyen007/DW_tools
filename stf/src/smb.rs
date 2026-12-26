@@ -3,7 +3,7 @@ use crate::firewall::{self, RULE_SMB};
 use crate::netinfo;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use crate::hidden::hidden_command;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SmbState {
@@ -50,7 +50,7 @@ pub fn save_reused_state(state: &SmbState) -> Result<()> {
 pub fn is_admin() -> bool {
     #[cfg(windows)]
     {
-        Command::new("fltmc")
+        hidden_command("fltmc")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -141,12 +141,12 @@ pub fn undo_share() -> Result<()> {
         };
         // A share or account that was already on the computer is left untouched.
         if state.created_share && !state.reused {
-            let _ = Command::new("net")
+            let _ = hidden_command("net")
                 .args(["share", &state.share, "/delete", "/y"])
                 .status();
         }
         if state.granted_acl && !state.reused {
-            let _ = Command::new("icacls")
+            let _ = hidden_command("icacls")
                 .args([&state.folder, "/remove", &state.user])
                 .status();
         }
@@ -236,7 +236,7 @@ fn set_password_raw(user: &str, password: &str) -> u32 {
 }
 
 pub fn lanman_running() -> bool {
-    let query = Command::new("sc").args(["query", "LanmanServer"]).output();
+    let query = hidden_command("sc").args(["query", "LanmanServer"]).output();
     match query {
         Ok(q) => String::from_utf8_lossy(&q.stdout).contains("RUNNING"),
         Err(_) => false,
@@ -244,7 +244,7 @@ pub fn lanman_running() -> bool {
 }
 
 pub fn share_exists(share: &str) -> bool {
-    Command::new("net")
+    hidden_command("net")
         .args(["share", share])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -279,8 +279,8 @@ fn info_from(folder: &Path, share: &str, user: &str) -> SmbInfo {
 
 #[cfg(windows)]
 fn ensure_server_service() -> Result<()> {
-    let _ = Command::new("sc").args(["config", "LanmanServer", "start=", "auto"]).status();
-    let out = Command::new("net").args(["start", "LanmanServer"]).output();
+    let _ = hidden_command("sc").args(["config", "LanmanServer", "start=", "auto"]).status();
+    let out = hidden_command("net").args(["start", "LanmanServer"]).output();
     match out {
         Ok(o) if o.status.success() => Ok(()),
         Ok(o) => {
@@ -290,7 +290,7 @@ fn ensure_server_service() -> Result<()> {
                 Ok(())
             } else {
                 // Service may already be running; `net start` then returns a non-zero code.
-                let query = Command::new("sc").args(["query", "LanmanServer"]).output();
+                let query = hidden_command("sc").args(["query", "LanmanServer"]).output();
                 if let Ok(q) = query {
                     let qtext = String::from_utf8_lossy(&q.stdout);
                     if qtext.contains("RUNNING") {
@@ -577,10 +577,10 @@ pub fn retarget_share(new_folder: &Path) -> Result<String> {
         let old_folder = state.folder.clone();
         let share = state.share.clone();
         let user = state.user.clone();
-        let _ = Command::new("net").args(["share", &share, "/delete", "/y"]).status();
+        let _ = hidden_command("net").args(["share", &share, "/delete", "/y"]).status();
         if let Err(err) = create_share(new_folder, &share, &user, false) {
             let _ = create_share(Path::new(&old_folder), &share, &user, false);
-            let _ = Command::new("icacls")
+            let _ = hidden_command("icacls")
                 .args([new_folder.to_string_lossy().as_ref(), "/remove", &user])
                 .status();
             return Err(StfError::new(format!(
@@ -589,7 +589,7 @@ pub fn retarget_share(new_folder: &Path) -> Result<String> {
             )));
         }
         if state.granted_acl {
-            let _ = Command::new("icacls")
+            let _ = hidden_command("icacls")
                 .args([old_folder.as_str(), "/remove", &user])
                 .status();
         }
@@ -604,7 +604,7 @@ pub fn retarget_share(new_folder: &Path) -> Result<String> {
 fn grant_folder(folder: &Path, user: &str) -> Result<()> {
     let folder_s = folder.to_string_lossy();
     let grant = format!("{user}:(OI)(CI)M");
-    let out = Command::new("icacls")
+    let out = hidden_command("icacls")
         .args([folder_s.as_ref(), "/grant", &grant])
         .output()
         .map_err(|e| StfError::new(format!("無法設定資料夾權限：{e}")))?;
@@ -626,7 +626,7 @@ fn create_share(folder: &Path, share: &str, user: &str, already_ours: bool) -> R
     }
     let share_arg = format!("{share}={}", folder.display());
     let grant = format!("/GRANT:{user},FULL");
-    let out = Command::new("net")
+    let out = hidden_command("net")
         .args(["share", &share_arg, &grant])
         .output()
         .map_err(|e| StfError::new(format!("建立共用失敗：{e}")))?;

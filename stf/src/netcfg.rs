@@ -286,7 +286,7 @@ fn run_netsh(commands: &[Vec<String>]) -> Result<()> {
             return Err(StfError::new("變更網路設定需要系統管理員權限。"));
         }
         for args in commands {
-            let output = std::process::Command::new("netsh")
+            let output = crate::hidden::hidden_command("netsh")
                 .args(args)
                 .output()
                 .map_err(|e| StfError::new(format!("無法變更網路設定：{e}")))?;

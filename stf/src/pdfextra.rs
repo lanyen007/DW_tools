@@ -612,7 +612,7 @@ assert reader.decrypt(password) != 0
 assert len(reader.pages) == 2
 "#;
         let exe = if cfg!(windows) { "python" } else { "python3" };
-        let py = std::process::Command::new(exe)
+        let py = crate::hidden::hidden_command(exe)
             .args(["-c", script, locked.to_str().unwrap(), "Office#1"])
             .status()
             .expect("python is required to independently check the encrypted PDF");

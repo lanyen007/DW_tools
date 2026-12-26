@@ -87,7 +87,7 @@ Write-Output ("NAME=" + $printer.Name)
 Write-Output ("PORT=" + $portName)
 Write-Output ("HOST=" + $hostAddress)
 "#;
-    let output = std::process::Command::new("powershell")
+    let output = crate::hidden::hidden_command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output();
     let Ok(output) = output else {

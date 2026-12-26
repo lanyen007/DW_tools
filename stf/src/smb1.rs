@@ -67,7 +67,7 @@ pub fn parse_state(text: &str) -> Smb1State {
 pub fn query_status() -> Result<Smb1State> {
     #[cfg(windows)]
     {
-        let output = std::process::Command::new("powershell")
+        let output = crate::hidden::hidden_command("powershell")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -105,7 +105,7 @@ pub fn set_enabled(enable: bool) -> Result<Smb1State> {
         } else {
             "Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart | Out-Null"
         };
-        let output = std::process::Command::new("powershell")
+        let output = crate::hidden::hidden_command("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", command])
             .output()
             .map_err(|e| StfError::new(format!("無法變更 SMB1：{e}")))?;

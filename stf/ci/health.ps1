@@ -120,11 +120,16 @@ try {
     if (-not $addedIp) { Start-Sleep -Seconds 2 }
   }
   if (-not $addedIp) {
-    $loop = Get-NetAdapter -IncludeHidden | Where-Object { $_.InterfaceDescription -like '*Loopback*' } | Select-Object -First 1
+    # Get-NetAdapter does not list the loopback pseudo-interface. Use the IP interface instead.
+    $loop = Get-NetIPInterface -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -like '*Loopback*' } | Select-Object -First 1
     if ($null -eq $loop) { throw 'could not add a temporary address on a non-primary adapter' }
-    New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress '10.255.254.21' -PrefixLength 32 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
-    New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress '10.255.254.22' -PrefixLength 32 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
-    Write-Host "TEST_ADAPTER $($loop.Name)"
+    try {
+      New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress '10.255.254.21' -PrefixLength 32 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+      New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress '10.255.254.22' -PrefixLength 32 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+    } catch {
+      throw "loopback address change failed: $($_.Exception.Message)"
+    }
+    Write-Host "TEST_ADAPTER $($loop.InterfaceAlias)"
     $addedIp = $true
   }
   Write-Host ("TEST_ADDRESS_ADDED ms=" + [int]((Get-Date) - $addStarted).TotalMilliseconds)

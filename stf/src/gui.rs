@@ -1610,8 +1610,12 @@ impl StfApp {
         );
         if self.existing_account {
             ui.label("這個帳戶已經存在。請輸入它原本的密碼，或改用另一個名稱。");
-            if ui.button("使用這個帳戶並輸入原密碼").clicked() {
-                self.adopt_existing();
+            if self.reuse_mode {
+                if ui.button("使用這個帳戶並輸入原密碼").clicked() {
+                    self.adopt_existing();
+                }
+            } else if ui.button("使用既有帳戶建立共用（不改密碼）").clicked() {
+                self.setup_existing_account();
             }
         }
         ui.horizontal(|ui| {
@@ -1900,7 +1904,7 @@ impl StfApp {
         {
             self.existing_account = true;
             self.note_receive_error(format!(
-                "「{}」已經是這台電腦上的帳戶。StF 不會更改既有帳戶的密碼。請改名，或按「使用這個帳戶並輸入原密碼」。",
+                "「{}」已經是這台電腦上的帳戶。StF 不會更改既有帳戶的密碼。請改名，或按「使用既有帳戶建立共用（不改密碼）」。",
                 self.cfg.smb_user
             ));
             return;
@@ -1944,6 +1948,48 @@ impl StfApp {
                 let _ = self.cfg.save();
                 self.note_receive_ok("SMB 共用已建立。");
                 self.hub.lock().unwrap_or_else(|e| e.into_inner()).last_error.clear();
+                self.after_share_ready();
+            }
+            Err(e) => self.note_receive_error(e.message),
+        }
+    }
+
+    fn setup_existing_account(&mut self) {
+        if let Err(e) = stf::credentials::validate_username(
+            stf::credentials::AccountKind::Smb,
+            &self.cfg.smb_user,
+        ) {
+            self.note_receive_error(e.message);
+            return;
+        }
+        if self.smb_password_edit.is_empty() {
+            self.note_receive_error("請輸入這個帳戶原本的密碼。Windows 無法讀出既有密碼。".into());
+            return;
+        }
+        if let Err(e) = self.cfg.set_smb_password(&self.smb_password_edit) {
+            self.note_receive_error(e.message);
+            return;
+        }
+        if let Err(e) = smb::check_share_folder(&self.cfg.scan_folder) {
+            self.note_receive_error(e.message);
+            return;
+        }
+        let _ = self.cfg.save();
+        if !smb::is_admin() {
+            self.start_elevation("--elevated-smb-existing");
+            return;
+        }
+        match smb::setup_share_existing_user(
+            &self.cfg.scan_folder,
+            &self.cfg.smb_share,
+            &self.cfg.smb_user,
+            &self.smb_password_edit,
+        ) {
+            Ok(_) => {
+                self.cfg.smb_ready = true;
+                self.cfg.remember_setup_address();
+                let _ = self.cfg.save();
+                self.note_receive_ok("已用既有帳戶建立 SMB 共用，沒有更改這個帳戶的密碼。");
                 self.after_share_ready();
             }
             Err(e) => self.note_receive_error(e.message),
@@ -2446,7 +2492,7 @@ impl StfApp {
         self.hub.lock().unwrap_or_else(|e| e.into_inner()).apply(&self.cfg);
         if result.ok {
             self.note_receive_ok(&result.message);
-            if result.action == "--elevated-smb-setup" {
+            if result.action == "--elevated-smb-setup" || result.action == "--elevated-smb-existing" {
                 self.after_share_ready();
             }
         } else {

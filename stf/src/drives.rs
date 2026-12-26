@@ -29,7 +29,7 @@ impl DriveInfo {
     }
 
     pub fn scans_path(&self) -> String {
-        format!("{}:\\Scans", self.letter)
+        format!("{}:\\SCAN", self.letter)
     }
 }
 
@@ -64,7 +64,7 @@ pub fn default_letter(drives: &[DriveInfo], system: char) -> Option<char> {
 }
 
 pub fn default_scans_folder(drives: &[DriveInfo], system: char) -> Option<String> {
-    default_letter(drives, system).map(|letter| format!("{letter}:\\Scans"))
+    default_letter(drives, system).map(|letter| format!("{letter}:\\SCAN"))
 }
 
 pub fn list_fixed_drives() -> Vec<DriveInfo> {
@@ -230,7 +230,8 @@ mod tests {
     #[test]
     fn missing_d_uses_system_disk() {
         let drives = vec![drive('C', DriveKind::Fixed)];
-        assert_eq!(default_scans_folder(&drives, 'C').as_deref(), Some("C:\\Scans"));
+        assert_eq!(default_scans_folder(&drives, 'C').as_deref(), Some("C:\\SCAN"));
+        assert_eq!(drive('D', DriveKind::Fixed).scans_path(), "D:\\SCAN");
     }
 
     #[test]

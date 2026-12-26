@@ -57,7 +57,7 @@ assign
 
 if ($mounted) {
   try {
-    $folder = "${letter}:\Scans"
+    $folder = "${letter}:\SCAN"
     $data = Join-Path $root 'data'
     New-Item -ItemType Directory -Path $data -Force | Out-Null
     $env:STF_DATA_DIR = $data
@@ -107,7 +107,7 @@ if ($mounted) {
 # Separate from the VHD result: create on C and retarget to another folder on this runner.
 $script:SameAccountFailed = $false
 $cData = Join-Path $root 'c-data'
-$cFolder = 'C:\Scans'
+$cFolder = 'C:\SCAN'
 $cNext = 'C:\stf-ci-vhd\c-moved'
 New-Item -ItemType Directory -Path $cData, $cNext -Force | Out-Null
 $env:STF_DATA_DIR = $cData
@@ -185,7 +185,7 @@ public class StFImpersonate {
   if ($moved -notlike '*SMB_RETARGET_OK*') { throw "C retarget failed`n$moved" }
   cmd /c "net use $unc /user:Scan.Disk BlueRiver#9" | Out-Null
   Set-Content -LiteralPath (Join-Path $unc 'after-c-move.txt') -Value 'ok' -Encoding ASCII
-  if (-not (Test-Path -LiteralPath (Join-Path $cNext 'after-c-move.txt'))) { throw 'share did not move off C:\Scans' }
+  if (-not (Test-Path -LiteralPath (Join-Path $cNext 'after-c-move.txt'))) { throw 'share did not move off C:\SCAN' }
   if (-not (Test-Path -LiteralPath (Join-Path $cFolder 'from-c.txt'))) { throw 'old C scan file was moved or deleted' }
   cmd /c "net use $unc /delete /y" | Out-Null
   $undo = & $exe --smb-undo | Out-String

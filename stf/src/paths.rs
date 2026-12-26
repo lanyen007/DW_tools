@@ -36,9 +36,9 @@ pub fn default_scan_folder() -> PathBuf {
         return PathBuf::from(folder);
     }
     if let Ok(user) = std::env::var("USERPROFILE") {
-        PathBuf::from(user).join("Documents").join("Scans")
+        PathBuf::from(user).join("Documents").join("SCAN")
     } else {
-        PathBuf::from("C:\\Scans")
+        PathBuf::from("C:\\SCAN")
     }
 }
 

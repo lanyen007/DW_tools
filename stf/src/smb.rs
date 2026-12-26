@@ -114,7 +114,66 @@ pub fn setup_share(folder: &Path, share: &str, user: &str, password: &str) -> Re
         grant_folder(folder, user)?;
         state.granted_acl = true;
         save_state(&state)?;
-        create_share(folder, share, user, state.created_share && !state.reused)?;
+        create_share_access(folder, share, user, "FULL", state.created_share && !state.reused)?;
+        state.created_share = true;
+        save_state(&state)?;
+        if !state.created_firewall && !firewall::rule_exists(RULE_SMB) {
+            firewall::add_tcp_rule(RULE_SMB, "445")?;
+            state.created_firewall = true;
+        }
+        save_state(&state)?;
+        Ok(info_from(folder, share, user))
+    }
+}
+
+/// Create a share for an account that already exists. The password is checked once
+/// and the account password is never changed.
+pub fn setup_share_existing_user(folder: &Path, share: &str, user: &str, password: &str) -> Result<SmbInfo> {
+    crate::credentials::validate_username(crate::credentials::AccountKind::Smb, user)?;
+    if share.trim().is_empty() || share.chars().any(|c| "\\/:*?\"<>|".contains(c)) {
+        return Err(StfError::new("共用名稱不可空白，也不可包含 \\ / : * ? \" < > |。"));
+    }
+    if !crate::shares::usable_account(user) {
+        return Err(StfError::new("Everyone 或 Guest 不能當作掃描帳戶。"));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (folder, share, user, password);
+        return Err(StfError::new("SMB 共用只能在 Windows 上建立。"));
+    }
+    #[cfg(windows)]
+    {
+        if !is_admin() {
+            return Err(StfError::new("建立 SMB 共用需要系統管理員權限。"));
+        }
+        if !user_exists(user) {
+            return Err(StfError::new(format!(
+                "找不到帳戶「{user}」。請改用「建立 SMB 共用」，由 StF 建立新帳戶。"
+            )));
+        }
+        let owned = load_state()
+            .map(|state| state.created_user && state.user.eq_ignore_ascii_case(user))
+            .unwrap_or(false);
+        if owned {
+            return Err(StfError::new(
+                "這個帳戶是 StF 建立的。請用「建立 SMB 共用」，不要走既有帳戶流程。",
+            ));
+        }
+        crate::shares::verify_password_once(user, password)?;
+        check_share_folder(folder)?;
+        std::fs::create_dir_all(folder)?;
+        let mut state = load_state().unwrap_or_default();
+        state.folder = folder.to_string_lossy().into_owned();
+        state.share = share.to_string();
+        state.user = user.to_string();
+        state.created_user = false;
+        state.reused = false;
+        ensure_server_service()?;
+        save_state(&state)?;
+        grant_folder(folder, user)?;
+        state.granted_acl = true;
+        save_state(&state)?;
+        create_share_access(folder, share, user, "CHANGE", state.created_share)?;
         state.created_share = true;
         save_state(&state)?;
         if !state.created_firewall && !firewall::rule_exists(RULE_SMB) {
@@ -578,8 +637,8 @@ pub fn retarget_share(new_folder: &Path) -> Result<String> {
         let share = state.share.clone();
         let user = state.user.clone();
         let _ = hidden_command("net").args(["share", &share, "/delete", "/y"]).status();
-        if let Err(err) = create_share(new_folder, &share, &user, false) {
-            let _ = create_share(Path::new(&old_folder), &share, &user, false);
+        if let Err(err) = create_share_access(new_folder, &share, &user, "FULL", false) {
+            let _ = create_share_access(Path::new(&old_folder), &share, &user, "FULL", false);
             let _ = hidden_command("icacls")
                 .args([new_folder.to_string_lossy().as_ref(), "/remove", &user])
                 .status();
@@ -615,7 +674,7 @@ fn grant_folder(folder: &Path, user: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn create_share(folder: &Path, share: &str, user: &str, already_ours: bool) -> Result<()> {
+fn create_share_access(folder: &Path, share: &str, user: &str, access: &str, already_ours: bool) -> Result<()> {
     if share_exists(share) {
         if already_ours {
             return Ok(());
@@ -625,7 +684,7 @@ fn create_share(folder: &Path, share: &str, user: &str, already_ours: bool) -> R
         )));
     }
     let share_arg = format!("{share}={}", folder.display());
-    let grant = format!("/GRANT:{user},FULL");
+    let grant = format!("/GRANT:{user},{access}");
     let out = hidden_command("net")
         .args(["share", &share_arg, &grant])
         .output()
@@ -645,4 +704,33 @@ pub fn request_elevation(args: &[String]) -> Result<std::sync::mpsc::Receiver<cr
         .map(String::as_str)
         .ok_or_else(|| StfError::new("沒有指定要執行的系統管理員操作。"))?;
     crate::elevate::request_elevation(action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_user_share_state_does_not_own_the_account() {
+        let state = SmbState {
+            folder: "C:\\SCAN".into(),
+            share: "SCAN".into(),
+            user: "scanner".into(),
+            created_user: false,
+            created_share: true,
+            created_firewall: true,
+            granted_acl: true,
+            reused: false,
+        };
+        assert!(!state.created_user);
+        assert!(state.created_share);
+        assert!(state.granted_acl);
+        assert!(!state.reused);
+        let text = serde_json::to_string(&state).unwrap();
+        let parsed: SmbState = serde_json::from_str(&text).unwrap();
+        assert!(!parsed.created_user);
+        assert!(parsed.created_share);
+        assert!(parsed.granted_acl);
+        assert!(!parsed.reused);
+    }
 }

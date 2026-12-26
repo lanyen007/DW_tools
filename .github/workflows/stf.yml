@@ -88,6 +88,15 @@ jobs:
           $env:STF_EXE = (Resolve-Path 'dist\StF\StF.exe').Path
           pwsh -File .\ci\shares.ps1
 
+      - name: Existing account without a share
+        id: existing
+        if: always()
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:STF_EXE = (Resolve-Path 'dist\StF\StF.exe').Path
+          pwsh -File .\ci\existing-account.ps1
+
       - name: Share on another fixed disk
         id: drives
         if: always()
@@ -165,6 +174,7 @@ jobs:
             password_probe = '${{ steps.password_probe.outcome }}'
             e2e = '${{ steps.e2e.outcome }}'
             shares = '${{ steps.shares.outcome }}'
+            existing = '${{ steps.existing.outcome }}'
             drives = '${{ steps.drives.outcome }}'
             lifecycle = '${{ steps.lifecycle.outcome }}'
             health = '${{ steps.health.outcome }}'

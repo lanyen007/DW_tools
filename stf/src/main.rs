@@ -41,6 +41,29 @@ fn main() {
         println!("SAMPLES_OK");
         return;
     }
+    if args.iter().any(|a| a == "--elevated-smb-existing" || a == "--smb-existing") {
+        attach_console();
+        let elevated = args.iter().any(|a| a == "--elevated-smb-existing");
+        match cli_smb_existing() {
+            Ok(()) => {
+                if elevated {
+                    finish_elevated(
+                        "--elevated-smb-existing",
+                        Ok("已用既有帳戶建立 SMB 共用，沒有更改這個帳戶的密碼。".into()),
+                    );
+                }
+                println!("SMB_EXISTING_OK");
+            }
+            Err(e) => {
+                if elevated {
+                    finish_elevated("--elevated-smb-existing", Err(e));
+                }
+                eprintln!("{}", e.message);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--elevated-smb-setup" || a == "--smb-setup") {
         attach_console();
         let elevated = args.iter().any(|a| a == "--elevated-smb-setup");
@@ -310,6 +333,42 @@ fn finish_elevated(action: &str, outcome: stf::Result<String>) -> ! {
         Err(e) => eprintln!("{}", e.message),
     }
     std::process::exit(if outcome.is_ok() { code } else { 1 });
+}
+
+fn cli_smb_existing() -> stf::Result<()> {
+    let mut cfg = AppConfig::load().unwrap_or_default();
+    if let Ok(folder) = env::var("STF_SCAN_FOLDER") {
+        cfg.scan_folder = folder.into();
+    }
+    if let Ok(share) = env::var("STF_SMB_SHARE") {
+        cfg.smb_share = share;
+    }
+    if let Ok(user) = env::var("STF_SMB_USER") {
+        cfg.smb_user = user;
+    }
+    let password = if let Ok(password) = env::var("STF_SMB_PASSWORD") {
+        password
+    } else {
+        match cfg.smb_password() {
+            Ok(password) if !password.is_empty() => password,
+            Ok(_) => {
+                return Err(stf::StfError::new(
+                    "請輸入這個帳戶原本的密碼。Windows 無法讀出既有密碼。",
+                ))
+            }
+            Err(_) => {
+                return Err(stf::StfError::new(
+                    stf::elevate::password_unreadable_message(),
+                ))
+            }
+        }
+    };
+    smb::setup_share_existing_user(&cfg.scan_folder, &cfg.smb_share, &cfg.smb_user, &password)?;
+    cfg.set_smb_password(&password)?;
+    cfg.smb_ready = true;
+    cfg.remember_setup_address();
+    cfg.save()?;
+    Ok(())
 }
 
 fn cli_smb_setup() -> stf::Result<()> {

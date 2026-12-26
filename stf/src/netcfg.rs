@@ -324,7 +324,8 @@ mod win {
 
     unsafe fn read_adapters() -> Vec<AdapterInfo> {
         let mut size = 16 * 1024u32;
-        let mut buf = vec![0u8; size as usize];
+        // GetAdaptersAddresses writes a linked list of structs, so the buffer must be aligned.
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
         let flags = GAA_FLAG_INCLUDE_GATEWAYS;
         let mut ret = GetAdaptersAddresses(
             AF_UNSPEC as u32,
@@ -334,7 +335,7 @@ mod win {
             &mut size,
         );
         if ret == 111 {
-            buf.resize(size as usize, 0);
+            buf.resize((size as usize).div_ceil(8), 0);
             ret = GetAdaptersAddresses(
                 AF_UNSPEC as u32,
                 flags,

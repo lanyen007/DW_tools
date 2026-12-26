@@ -128,12 +128,19 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $exe = 'dist\StF\StF.exe'
           if (-not (Test-Path -LiteralPath $exe)) { throw 'StF.exe missing' }
-          $adapters = & $exe --list-adapters
-          if ($LASTEXITCODE -ne 0) { throw 'adapter list failed' }
-          if (-not ($adapters -match 'ADAPTERS_OK')) { throw 'adapter list did not finish' }
-          $smb1 = & $exe --smb1-status
-          if ($LASTEXITCODE -ne 0) { throw 'SMB1 status query failed' }
-          if (-not ($smb1 -match 'SMB1_OK')) { throw 'SMB1 status query did not finish' }
+          function Invoke-StFCli([string]$Arguments, [string]$Marker) {
+            $out = Join-Path $env:RUNNER_TEMP ("stf-" + $Marker + ".txt")
+            $err = "$out.err"
+            $p = Start-Process -FilePath (Resolve-Path $exe) -ArgumentList $Arguments -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+            $text = ''
+            if (Test-Path -LiteralPath $out) { $text = Get-Content -LiteralPath $out -Raw }
+            if (Test-Path -LiteralPath $err) { $text += Get-Content -LiteralPath $err -Raw }
+            Write-Host $text
+            if ($p.ExitCode -ne 0) { throw "$Marker failed with exit $($p.ExitCode)" }
+            if ($text -notmatch $Marker) { throw "$Marker did not finish" }
+          }
+          Invoke-StFCli '--list-adapters' 'ADAPTERS_OK'
+          Invoke-StFCli '--smb1-status' 'SMB1_OK'
           Write-Host 'READONLY_OK'
 
       - name: Start exe and capture screenshots
